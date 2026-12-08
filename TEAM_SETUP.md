@@ -31,7 +31,8 @@ Open **Terminal → New Terminal** in VS Code (PowerShell) and run:
 npm install
 powershell -ExecutionPolicy Bypass -File tools\restore-database.ps1
 ```
-Loading takes about a minute and ends with `Database 'it_hams_v3' restored: 26736 assets`.
+Loading takes about a minute and ends with `Database 'it_hams_v3' restored: 26736 assets`, followed by
+`Migrations complete.` (tables added to the code since the copy was made, such as the HR Email Upload queue).
 A line such as `invalid command \restrict` or `unrecognized configuration parameter "transaction_timeout"`
 near the start is harmless (the copy was made with a newer PostgreSQL).
 
@@ -43,6 +44,7 @@ Log in with the admin email and password shared by the project owner.
 ## Getting newer data or code later
 - **New code or data:** VS Code Source Control → **Pull**, then `npm install`, then run step 4's
   `restore-database.ps1` line again (type `yes` to replace your copy). Restart with **Shift+F5**, then **F5**.
+- **New code only (keep your data):** Pull, then `npm install` and `npm run migrate`. Restart with **Shift+F5**, then **F5**.
 
 Each person has their own local copy. Changes you make in your app (allocations, imports) are not seen by others.
 

@@ -1,0 +1,221 @@
+<%# Review window for one new joiner: edit any detail + the recommended allocation, then approve.
+    Opened by window event 'open-joinee-review' ({ id }). Sends only changed fields plus the version
+    that was opened, so a stale screen can never overwrite newer details. %>
+<div x-data="joineeReview()" @open-joinee-review.window="openFor($event.detail.id)" @keydown.escape.window="close()">
+  <div x-show="show" x-cloak class="fixed inset-0 z-[170] flex justify-center px-2 sm:px-4" :class="max ? 'items-stretch py-2' : 'items-start py-8 overflow-y-auto'">
+    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="close()"></div>
+    <div class="relative bg-hams-card border border-white/10 rounded-3xl w-full flex flex-col" :class="max ? 'max-w-none h-full' : 'max-w-3xl'">
+      <div class="flex items-start justify-between gap-3 px-6 pt-5 pb-3 border-b border-white/5">
+        <div>
+          <h3 class="font-heading font-semibold text-white text-lg" x-text="j ? j.name : 'New joiner'"></h3>
+          <p class="text-xs text-slate-500" x-show="j" x-text="j ? (j.employee_id + ' · ' + (j.location || '') + ' · version ' + j.version) : ''"></p>
+        </div>
+        <div class="flex items-center gap-1">
+          <button type="button" @click="max = !max" class="p-2 rounded-xl hover:bg-white/5 text-slate-400" :title="max ? 'Restore' : 'Maximize'">
+            <i data-lucide="maximize-2" class="w-4 h-4" x-show="!max"></i><i data-lucide="minimize-2" class="w-4 h-4" x-show="max" x-cloak></i></button>
+          <button type="button" @click="close()" class="p-2 rounded-xl hover:bg-white/5 text-slate-400" title="Close"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+      </div>
+
+      <div class="px-6 py-4 space-y-4 overflow-y-auto" :class="max ? 'flex-1' : ''">
+        <div x-show="busy" class="text-sm text-slate-400 flex items-center gap-2"><span class="inline-block w-3 h-3 rounded-full bg-blue-400 animate-pulse"></span><span x-text="busy"></span></div>
+        <div x-show="error" x-cloak class="rounded-xl p-3 text-sm" :class="conflict ? 'bg-amber-500/10 border border-amber-500/20 text-amber-200' : 'bg-rose-500/10 border border-rose-500/20 text-rose-200'">
+          <span x-text="error"></span> <button x-show="conflict" type="button" class="underline ml-1" @click="openFor(id)">Reload latest</button>
+        </div>
+        <div x-show="notice" x-cloak class="rounded-xl p-3 text-sm bg-emerald-500/10 border border-emerald-500/20 text-emerald-200" x-text="notice"></div>
+
+        <template x-if="j && approved">
+          <div class="rounded-2xl border border-emerald-500/20 bg-emerald-500/5 p-4 text-sm">
+            <p class="font-semibold text-emerald-300 mb-2">Approved &amp; allocated<span x-show="j.allocated_by" x-text="' by ' + j.allocated_by"></span><span x-show="j.allocated_at" x-text="' · ' + String(j.allocated_at).slice(0, 16).replace('T', ' ')"></span></p>
+            <dl class="grid sm:grid-cols-2 gap-x-6 gap-y-1 text-slate-300" x-show="j.approved">
+              <template x-for="row in approvedRows()" :key="row[0]"><div class="flex justify-between gap-3"><dt class="text-slate-500" x-text="row[0]"></dt><dd class="text-right" x-text="row[1] || '—'"></dd></div></template>
+            </dl>
+            <p class="text-xs text-slate-500 mt-2">This is the final record saved in the database. Only the date of joining can still change (e.g. HR moved the joining date).</p>
+            <div class="mt-3 pt-3 border-t border-emerald-500/10 flex flex-wrap items-end gap-2">
+              <label class="block"><span class="text-xs text-slate-400">Date of joining</span>
+                <input type="date" x-model="f.date_of_joining" class="mt-1 px-3 py-2 rounded-xl bg-hams-bg border border-white/10 text-sm"></label>
+              <button type="button" @click="saveDate()" :disabled="!!busy || !f.date_of_joining || f.date_of_joining === orig.date_of_joining"
+                      class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-sm text-white disabled:opacity-40">Save date</button>
+            </div>
+          </div>
+        </template>
+
+        <template x-if="j && !approved">
+          <div class="space-y-4">
+            <div class="grid sm:grid-cols-2 gap-3 text-sm">
+              <label class="block"><span class="text-xs text-slate-400">Name *</span><input type="text" x-model="f.name" maxlength="255" class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10"></label>
+              <label class="block"><span class="text-xs text-slate-400">Email</span><input type="email" x-model="f.email" placeholder="not provided yet" class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10"></label>
+              <label class="block"><span class="text-xs text-slate-400">Employee ID</span><input type="text" :value="j.employee_id" disabled class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10 opacity-60"></label>
+              <label class="block"><span class="text-xs text-slate-400">Designation *</span><input type="text" x-model="f.designation" list="jrDesignations" class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10"></label>
+              <label class="block"><span class="text-xs text-slate-400">Employment status</span>
+                <select x-model="f.employment_status" class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10"><option>Employee</option><option>Contractor</option></select></label>
+              <label class="block"><span class="text-xs text-slate-400">Date of joining *</span><input type="date" x-model="f.date_of_joining" class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10"></label>
+              <label class="block sm:col-span-2"><span class="text-xs text-slate-400">Office / location *</span>
+                <select x-model="f.location_id" class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10">
+                  <template x-for="l in d.locations" :key="l.id"><option :value="String(l.id)" x-text="l.name + (l.site ? ' (' + l.site + ')' : '')"></option></template>
+                </select>
+                <span x-show="f.location_id !== String(j.location_id)" class="text-[11px] text-amber-300">Changing the office changes the stock site: save to load the laptops available there.</span></label>
+              <datalist id="jrDesignations"><template x-for="x in d.designations" :key="x"><option :value="x"></option></template></datalist>
+            </div>
+
+            <div class="rounded-2xl border border-white/5 bg-white/5 p-4 space-y-3 text-sm">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="font-medium text-white">Asset allocation</p>
+                <span class="text-[11px] text-slate-400" x-text="(j.rule ? 'Rule: ' + j.rule + ' · ' : '') + (j.draft_source === 'manual' ? 'chosen by a reviewer' : 'recommended by the agent')"></span>
+              </div>
+              <p class="text-[11px] text-slate-500" x-show="j.draft_note" x-text="j.draft_note"></p>
+              <label class="block"><span class="text-xs text-slate-400">Laptop * <span x-text="'(' + (j.site || 'no stock site') + ' stock, best first)'"></span></span>
+                <select x-model="f.laptop_asset_id" :disabled="f.location_id !== String(j.location_id)" class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10">
+                  <option value="">— none —</option>
+                  <template x-for="l in d.laptops" :key="l.id"><option :value="String(l.id)" x-text="l.model + ' — ' + l.tag + ' · ' + l.detail + (l.premium ? ' · Premium' : '')"></option></template>
+                </select></label>
+              <p x-show="j.draft_laptop_asset_id && !j.laptop_free" class="text-[11px] text-rose-400">The recommended laptop is no longer available — pick another one.</p>
+              <label class="block"><span class="text-xs text-slate-400">Headphones</span>
+                <select x-model="f.headphone_accessory_id" :disabled="f.location_id !== String(j.location_id)" class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10">
+                  <option value="">— none / issue later —</option>
+                  <template x-for="h in d.headphones" :key="h.id"><option :value="String(h.id)" x-text="h.name + (h.model ? ' — ' + h.model : '') + ' · ' + h.available + ' in stock'"></option></template>
+                </select></label>
+              <label class="block"><span class="text-xs text-slate-400">Reviewer notes</span><textarea x-model="f.reviewer_notes" rows="2" maxlength="500" class="mt-1 w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10"></textarea></label>
+            </div>
+            <p class="text-[11px] text-slate-500" x-show="j.edited_by" x-text="'Details last edited by ' + j.edited_by + (j.edited_at ? ' · ' + String(j.edited_at).slice(0, 16).replace('T', ' ') : '')"></p>
+          </div>
+        </template>
+
+        <div x-show="d.history && d.history.length" x-cloak>
+          <button type="button" @click="showHistory = !showHistory" class="text-xs text-blue-400 hover:underline" x-text="(showHistory ? 'Hide' : 'Show') + ' change history (' + (d.history || []).length + ')'"></button>
+          <ol x-show="showHistory" class="mt-2 space-y-1 text-xs text-slate-400">
+            <template x-for="h in (d.history || [])" :key="h.id"><li>
+              <span class="text-slate-500" x-text="String(h.created_at).slice(0, 16).replace('T', ' ')"></span>
+              · v<span x-text="h.version"></span> · <span class="text-slate-300" x-text="h.action.replace('_', ' ')"></span>
+              <span x-text="h.actor_name ? ' by ' + h.actor_name : ''"></span><span x-text="changeText(h)"></span></li></template>
+          </ol>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap justify-end gap-2 px-6 py-4 border-t border-white/5" x-show="j && !approved">
+        <button type="button" @click="close()" class="px-4 py-2 rounded-xl bg-white/5 text-sm text-slate-300">Close</button>
+        <button type="button" @click="save()" :disabled="!!busy || !dirty()" class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-sm text-white disabled:opacity-40">Save changes</button>
+        <button type="button" @click="approve()" :disabled="!!busy || !f.laptop_asset_id || f.location_id !== String(j && j.location_id)"
+                class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-sm text-white font-medium disabled:opacity-40">Approve &amp; allocate</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+// Inline date of joining editor of joiner lists (components/joining-date-cell). Saves through the
+// review API (same scope rules: IT everywhere, a SPOC at their sites) and reloads the list.
+function joiningDateCell(id, date, version) {
+  var URL = <%- safeJson(hams_url('/joinee-review/api/')) %> + id + '/joining-date';
+  return {
+    edit: false, d: date, orig: date, busy: false, error: '',
+    async save() {
+      if (this.d === this.orig) { this.edit = false; return; }
+      this.busy = true; this.error = '';
+      try {
+        var r = await fetch(URL, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ _csrf: (document.querySelector('meta[name="csrf-token"]') || {}).content, version: version, date_of_joining: this.d }) });
+        var x = await r.json().catch(function() { return {}; });
+        if (!r.ok) throw new Error((x.error && x.error.message) || 'Could not save the date (' + r.status + ').');
+        location.reload();
+      } catch (e) { this.error = e.message; this.busy = false; }
+    }
+  };
+}
+function joineeReview() {
+  var BASE = <%- safeJson(hams_url('/joinee-review/api/')) %>;
+  var FIELDS = ['name', 'email', 'designation', 'employment_status', 'date_of_joining', 'location_id', 'laptop_asset_id', 'headphone_accessory_id', 'reviewer_notes'];
+  function csrf() { return (document.querySelector('meta[name="csrf-token"]') || {}).content; }
+  return {
+    show: false, max: false, id: null, j: null, d: {}, f: {}, orig: {}, busy: '', error: '', conflict: false, notice: '', showHistory: false,
+    get approved() { return this.j && this.j.status === 'allocated'; },
+    async openFor(id) {
+      this.id = id; this.show = true; this.error = ''; this.conflict = false; this.notice = ''; this.j = null;
+      await this.fetchDetail();
+    },
+    async fetchDetail() {
+      this.busy = 'Loading…';
+      try {
+        var r = await fetch(BASE + this.id, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+        var x = await r.json().catch(function() { return {}; });
+        if (!r.ok) throw new Error((x.error && x.error.message) || 'Could not load this joiner.');
+        this.fill(x);
+      } catch (e) { this.error = e.message; }
+      finally { this.busy = ''; this.$nextTick(function() { if (window.lucide) window.lucide.createIcons(); }); }
+    },
+    fill(x) {
+      this.d = x; this.j = x.joinee;
+      var j = x.joinee;
+      this.f = { name: j.name || '', email: j.email || '', designation: j.designation || '', employment_status: j.employment_status || 'Employee',
+        date_of_joining: String(j.date_of_joining || '').slice(0, 10), location_id: String(j.location_id || ''),
+        laptop_asset_id: j.draft_laptop_asset_id ? String(j.draft_laptop_asset_id) : '', headphone_accessory_id: j.draft_headphone_accessory_id ? String(j.draft_headphone_accessory_id) : '',
+        reviewer_notes: j.reviewer_notes || '' };
+      // The current pick stays selectable even if it has just been taken elsewhere.
+      if (j.draft_laptop_asset_id && !this.d.laptops.some(function(l) { return l.id === j.draft_laptop_asset_id; })) {
+        this.d.laptops.unshift({ id: j.draft_laptop_asset_id, model: j.laptop || 'Current laptop', tag: '', detail: j.laptop_free ? (j.laptop_summary || '') : 'no longer available', premium: false });
+      }
+      this.orig = JSON.parse(JSON.stringify(this.f));
+    },
+    edits() { var out = {}, s = this; FIELDS.forEach(function(k) { if (String(s.f[k] ?? '') !== String(s.orig[k] ?? '')) out[k] = s.f[k]; }); return out; },
+    dirty() { return Object.keys(this.edits()).length > 0; },
+    async post(path, body, label) {
+      this.busy = label; this.error = ''; this.conflict = false; this.notice = '';
+      try {
+        var r = await fetch(BASE + this.id + '/' + path, { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(Object.assign({ _csrf: csrf() }, body)) });
+        var x = await r.json().catch(function() { return {}; });
+        if (!r.ok) { this.conflict = r.status === 409; throw new Error((x.error && x.error.message) || 'Request failed (' + r.status + ')'); }
+        return x;
+      } finally { this.busy = ''; }
+    },
+    async save() {
+      try {
+        var x = await this.post('save', { version: this.j.version, edits: this.edits() }, 'Saving…');
+        this.fill(x.detail);
+        this.notice = x.changed ? 'Saved (version ' + x.version + ').' : 'Nothing changed.';
+        window.dispatchEvent(new CustomEvent('joinee-review-changed'));
+      } catch (e) { this.error = e.message; }
+    },
+    // Allocated joiners: only the date of joining can change.
+    async saveDate() {
+      try {
+        var x = await this.post('joining-date', { version: this.j.version, date_of_joining: this.f.date_of_joining }, 'Saving…');
+        this.fill(x.detail);
+        this.notice = x.changed ? 'Saved — date of joining is now ' + x.date_of_joining + ' (version ' + x.version + ').' : 'Nothing changed.';
+        window.dispatchEvent(new CustomEvent('joinee-review-changed'));
+      } catch (e) { this.error = e.message; }
+    },
+    async approve() {
+      if (!confirm('Approve and allocate to ' + this.f.name + '? Only these details are saved as the final allocation, and the joiner is emailed.')) return;
+      try {
+        var x = await this.post('approve', { version: this.j.version, edits: this.edits() }, 'Approving and allocating…');
+        this.notice = 'Approved and allocated.' + (x.email ? (x.email.status === 'sent' ? ' Email sent to ' + x.email.to + '.' : ' Email not sent: ' + (x.email.error || 'email not set up') + '.') : '') +
+          (x.headphones ? '' : ' Headphones to be issued later.');
+        await this.fetchDetail();
+        window.dispatchEvent(new CustomEvent('joinee-review-changed'));
+      } catch (e) { this.error = e.message; }
+    },
+    close() {
+      if (!this.show) return;
+      if (this.j && !this.approved && this.dirty() && !confirm('Discard your unsaved changes?')) return;
+      var reload = !!this.notice && /Approved|Saved/.test(this.notice);
+      this.show = false;
+      // Pages that list joiners (workspace / New Joinees) show the new state after a change.
+      if (reload && /new-joinees|location-workspace/.test(location.pathname)) location.reload();
+    },
+    approvedRows() {
+      var a = (this.j && this.j.approved) || {};
+      return [['Name', a.name], ['Employee ID', a.employee_id], ['Email', a.email], ['Designation', a.designation], ['Employment', a.employment_status],
+        ['Joining date', a.date_of_joining], ['Location', a.location], ['Laptop', [a.laptop_model, a.laptop_tag].filter(Boolean).join(' ')],
+        ['Serial', a.laptop_serial], ['Headphones', a.headphone_name || 'to be issued'], ['Notes', a.reviewer_notes]];
+    },
+    changeText(h) {
+      if (h.action === 'date_changed' && h.changes && h.changes.date_of_joining) return ': ' + h.changes.date_of_joining[0] + ' → ' + h.changes.date_of_joining[1];
+      if (h.changes && h.action === 'edited' && h.changes.date_of_joining) {
+        return ': ' + Object.keys(h.changes).map(function(k) { return k === 'date_of_joining' ? 'date of joining ' + h.changes[k][0] + ' → ' + h.changes[k][1] : k.replace(/_/g, ' '); }).join(', ');
+      }
+      if (!h.changes || h.action !== 'edited') return h.action === 'approval_failed' && h.changes ? ': ' + h.changes.error : '';
+      return ': ' + Object.keys(h.changes).map(function(k) { return k.replace(/_/g, ' '); }).join(', ');
+    }
+  };
+}
+</script>

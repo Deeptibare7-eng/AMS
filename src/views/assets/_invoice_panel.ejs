@@ -1,0 +1,45 @@
+<%# Purchase invoice card on the asset page (AI Phase 1): the invoice this asset was added from, when it
+    entered the inventory, and a "Service tag pending" notice for a unit saved without its tag. %>
+<%
+  const iv = invoice;
+  const money = v => (v === null || v === undefined || v === '') ? '—' : (iv.currency ? iv.currency + ' ' : '')
+    + Number(v).toLocaleString(!iv.currency || iv.currency === 'INR' ? 'en-IN' : 'en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const srcLabel = { ai: 'Read by AI, checked and saved', manual: 'Entered by hand', procurement: 'Procurement record' }[iv.source] || '';
+%>
+<div class="bg-hams-card border border-white/5 rounded-3xl p-6">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="receipt-text" class="w-4 h-4 text-violet-400"></i>Purchase invoice</h2>
+    <div class="flex items-center gap-3 text-xs">
+      <% if (iv.file_path) { %><a href="<%= hams_url(iv.file_path) %>" target="_blank" rel="noopener" class="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"><i data-lucide="file-text" class="w-3.5 h-3.5"></i>Open invoice</a><% } %>
+      <a href="<%= hams_url('/procurement/' + iv.procurement_id) %>" class="text-blue-400 hover:text-blue-300">Procurement #<%= iv.procurement_id %> →</a>
+    </div>
+  </div>
+  <% if (iv.tag_pending) { %>
+  <div class="mb-4 px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-sm text-amber-200 flex items-start gap-2">
+    <i data-lucide="tag" class="w-4 h-4 mt-0.5 shrink-0"></i>
+    <span><b>Service tag pending.</b> The invoice listed this laptop without its service tag: add it under Edit when the laptop is unpacked.</span>
+  </div>
+  <% } %>
+  <dl class="grid grid-cols-2 xl:grid-cols-4 gap-4 text-sm">
+    <div><dt class="text-xs text-slate-500 mb-0.5">Invoice no.</dt><dd class="text-white font-medium break-words"><%= iv.invoice_number || '—' %></dd></div>
+    <div><dt class="text-xs text-slate-500 mb-0.5">Invoice date</dt><dd class="text-white font-medium"><%= iv.invoice_date ? formatDate(iv.invoice_date) : '—' %></dd></div>
+    <div><dt class="text-xs text-slate-500 mb-0.5">Vendor</dt><dd class="text-white font-medium break-words"><%= iv.vendor_name || '—' %></dd></div>
+    <div><dt class="text-xs text-slate-500 mb-0.5">Entered inventory</dt><dd class="text-white font-medium"><%= iv.entered_inventory ? formatDate(iv.entered_inventory) : '—' %></dd></div>
+    <% if (iv.po_number || iv.order_number) { %>
+    <div><dt class="text-xs text-slate-500 mb-0.5">PO no.</dt><dd class="text-white break-words"><%= iv.po_number || '—' %></dd></div>
+    <div><dt class="text-xs text-slate-500 mb-0.5">Order no.</dt><dd class="text-white break-words"><%= iv.order_number || '—' %></dd></div>
+    <% } %>
+    <% if (iv.location_name) { %><div><dt class="text-xs text-slate-500 mb-0.5">Purchase location</dt><dd class="text-white"><%= iv.location_name %></dd></div><% } %>
+    <div><dt class="text-xs text-slate-500 mb-0.5">Laptops on this invoice</dt><dd class="text-white"><%= iv.assets_on_invoice ?? '—' %><%= iv.tags_pending ? ' · ' + iv.tags_pending + ' tag(s) pending' : '' %></dd></div>
+  </dl>
+  <% if (iv.subtotal != null || iv.tax_total != null || iv.grand_total != null) { %>
+  <div class="mt-4 pt-4 border-t border-white/5 grid grid-cols-3 gap-4 text-sm">
+    <div><div class="text-xs text-slate-500 mb-0.5">Subtotal</div><div class="text-white"><%= money(iv.subtotal) %></div></div>
+    <div><div class="text-xs text-slate-500 mb-0.5">Tax</div><div class="text-white"><%= money(iv.tax_total) %></div></div>
+    <div><div class="text-xs text-slate-500 mb-0.5">Grand total</div><div class="text-white font-medium"><%= money(iv.grand_total) %></div></div>
+  </div>
+  <% } %>
+  <% if (srcLabel) { %>
+  <p class="mt-4 text-xs text-slate-500"><%= srcLabel %><%= iv.saved_by_name ? ' by ' + iv.saved_by_name : '' %><%= iv.saved_on ? ' on ' + formatDate(iv.saved_on) : '' %><%= iv.uploaded_by_name && iv.uploaded_by_name !== iv.saved_by_name ? ' (uploaded by ' + iv.uploaded_by_name + ')' : '' %>.</p>
+  <% } %>
+</div>

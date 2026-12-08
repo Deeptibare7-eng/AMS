@@ -1,0 +1,172 @@
+<%
+  const qs = o => { const p = new URLSearchParams(); for (const [k, v] of Object.entries({ status: d.view === 'open' ? '' : d.view, site: d.site, q: d.q, ...o })) if (v) p.set(k, v); const s = p.toString(); return hams_url('/repairs' + (s ? '?' + s : '')); };
+  const field = 'px-3 py-2 rounded-xl bg-hams-bg border border-white/10 text-sm outline-none focus:border-blue-500';
+  const card = 'bg-hams-card border border-white/5 rounded-3xl p-5';
+  const tone = { good: 'text-emerald-400', watch: 'text-amber-400', poor: 'text-rose-400' };
+  const outlookTone = { short: 'bg-rose-500/10 text-rose-300 border-rose-500/25', low: 'bg-amber-500/10 text-amber-300 border-amber-500/25', ok: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25' };
+  const badge = c => { const s = STATUSES[c] || { label: c, color: 'slate' }; return `<span class="px-2 py-0.5 rounded-lg bg-${s.color}-500/10 text-${s.color}-400 text-xs font-semibold">${e(s.label)}</span>`; };
+  const tabs = [['open', 'Open'], ['faulty', 'Faulty'], ['under_repair', 'Under Repair'], ['repaired', 'Repaired'], ['scrapped', 'Scrapped'], ['poor', 'Poor health'], ['at_risk', 'Likely to fail'], ['all', 'All with history']];
+  const pct = p => Math.round(p * 100) + '%';
+  const assetRow = a => `<a href="${hams_url('/repairs/assets/' + a.id)}" class="text-white font-medium hover:underline whitespace-nowrap">${e(a.asset_tag)}</a><div class="text-xs text-slate-500">${e(a.model_number || a.name || '')}</div>`;
+%>
+<div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+  <div class="min-w-0">
+    <h1 class="font-heading text-2xl md:text-3xl font-bold text-white flex items-center gap-3"><i data-lucide="wrench" class="w-7 h-7 text-blue-400"></i>Faulty &amp; Repairs</h1>
+    <p class="text-sm text-slate-500 mt-1 max-w-3xl">Mark assets Faulty, Under Repair, Repaired, Available or Scrapped, and Stock Inventory follows. Faulty, Under Repair and Repaired laptops never go to new joinees. The AI scores health, spots laptops likely to fail and advises repair or scrap.</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2">
+    <form method="GET" action="<%= hams_url('/repairs/find') %>" class="flex gap-2">
+      <input type="text" name="code" placeholder="Asset tag or serial" class="<%= field %> w-48" required>
+      <button class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200">Open</button>
+    </form>
+    <a href="<%= hams_url('/repairs/jobs') %>" class="flex items-center gap-2 px-4 py-2 rounded-xl bg-orange-500/15 hover:bg-orange-500/25 text-sm text-orange-200"><i data-lucide="list-checks" class="w-4 h-4"></i>Repair jobs</a>
+    <a href="<%= hams_url('/repairs/export/history') %>" class="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200"><i data-lucide="download" class="w-4 h-4"></i>Repair history</a>
+    <a href="<%= hams_url('/repairs/export/lifecycle') %>" class="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200"><i data-lucide="download" class="w-4 h-4"></i>Lifecycle</a>
+  </div>
+</div>
+
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+  <a href="<%= qs({ status: 'faulty' }) %>" class="<%= card %> hover:border-white/10 <%= d.counts.faulty ? 'border-rose-500/30' : '' %>"><div class="text-xs text-slate-500">Faulty</div><div class="text-3xl font-bold font-heading <%= d.counts.faulty ? 'text-rose-400' : 'text-white' %> mt-1"><%= d.counts.faulty %></div></a>
+  <a href="<%= qs({ status: 'under_repair' }) %>" class="<%= card %> hover:border-white/10"><div class="text-xs text-slate-500">Under repair</div><div class="text-3xl font-bold font-heading text-orange-400 mt-1"><%= d.counts.under_repair %></div></a>
+  <a href="<%= qs({ status: 'repaired' }) %>" class="<%= card %> hover:border-white/10"><div class="text-xs text-slate-500">Repaired</div><div class="text-3xl font-bold font-heading text-teal-400 mt-1"><%= d.counts.repaired %></div></a>
+  <a href="<%= hams_url('/new-joinees') %>" class="<%= card %> hover:border-white/10"><div class="text-xs text-slate-500">Available for new joinees</div><div class="text-3xl font-bold font-heading text-emerald-400 mt-1"><%= d.counts.for_joinees %></div>
+    <div class="text-[11px] text-slate-500 mt-1">free laptops, fault-free and not in Poor health</div></a>
+</div>
+
+<div class="bg-violet-500/5 border border-violet-500/20 rounded-3xl p-5 mb-6">
+  <form method="GET" action="<%= hams_url('/repairs') %>" class="flex flex-wrap items-center gap-2">
+    <i data-lucide="sparkles" class="w-4 h-4 text-violet-300"></i>
+    <input type="text" name="ask" value="<%= ask %>" maxlength="200" placeholder='Ask in plain English, e.g. "laptops repaired twice in Pune" or "battery faults this month"' class="<%= field %> flex-1 min-w-[16rem]">
+    <button class="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-sm font-medium">Ask</button>
+    <% if (ask) { %><a href="<%= hams_url('/repairs') %>" class="px-3 py-2 text-xs text-slate-400 hover:underline">Clear</a><% } %>
+  </form>
+  <% if (answer) { %>
+  <div class="mt-4">
+    <% if (!answer.parsed.understood) { %>
+      <p class="text-sm text-slate-400">The AI didn't find anything to filter on in that question. Try a condition (faulty, under repair, repaired), a fault (battery, screen, keyboard, software), a repair count ("repaired twice"), a location, a model, health (poor) or "likely to fail".</p>
+    <% } else { %>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="text-slate-500">Understood:</span>
+        <% for (const c of answer.parsed.chips) { %><span class="px-2 py-0.5 rounded-lg bg-violet-500/10 text-violet-300 border border-violet-500/20"><%= c %></span><% } %>
+        <% if (answer.parsed.ignored.length) { %><span class="text-slate-500">Ignored: <%= answer.parsed.ignored.join(', ') %></span><% } %>
+        <span class="text-slate-400 ml-auto"><%= answer.total %> match<%= answer.total === 1 ? '' : 'es' %></span>
+      </div>
+      <% if (answer.rows.length) { %>
+      <div class="overflow-x-auto mt-3"><table class="w-full min-w-[720px] text-sm">
+        <thead><tr class="text-left text-xs text-slate-500 uppercase border-b border-white/5"><th class="py-2 pr-4">Asset</th><th class="py-2 pr-4">Site</th><th class="py-2 pr-4">Condition</th><th class="py-2 pr-4 text-right">Repairs</th><th class="py-2 pr-4">Last repair</th><th class="py-2 pr-4 text-right">Health</th><% if (answer.parsed.filters.risk) { %><th class="py-2 text-right">Fault chance</th><% } %></tr></thead>
+        <tbody class="divide-y divide-white/5">
+          <% for (const a of answer.rows.slice(0, 50)) { %>
+          <tr><td class="py-2 pr-4"><%- assetRow(a) %></td><td class="py-2 pr-4 text-slate-300"><%= a.site || '—' %></td><td class="py-2 pr-4"><%- badge(a.condition) %></td>
+            <td class="py-2 pr-4 text-right text-slate-300"><%= a.repairs || 0 %></td><td class="py-2 pr-4 text-slate-400"><%= a.last_repair_at ? formatDate(a.last_repair_at) : '—' %></td>
+            <td class="py-2 pr-4 text-right <%= tone[a.health.band] %>"><%= a.health.score %></td><% if (answer.parsed.filters.risk) { %><td class="py-2 text-right text-rose-300"><%= pct(a.fault.p) %></td><% } %></tr>
+          <% } %>
+        </tbody>
+      </table></div>
+      <% if (answer.total > 50) { %><p class="text-xs text-slate-500 mt-2">Showing 50 of <%= answer.total %>.</p><% } %>
+      <% } %>
+    <% } %>
+  </div>
+  <% } %>
+</div>
+
+<div class="grid xl:grid-cols-3 gap-6 mb-6">
+  <div class="xl:col-span-2 min-w-0">
+    <div class="flex flex-wrap items-end justify-between gap-3 mb-4">
+      <div class="flex flex-wrap gap-2">
+        <% for (const [k, label] of tabs) { %>
+        <a href="<%= qs({ status: k === 'open' ? '' : k }) %>" class="px-3 py-1.5 rounded-xl text-sm font-medium <%= d.view === k ? 'bg-blue-600 text-white' : 'bg-white/5 text-slate-300 hover:bg-white/10' %>"><%= label %><% if (k === 'poor' && d.counts.poor) { %> <span class="text-xs opacity-70"><%= d.counts.poor %></span><% } %><% if (k === 'at_risk' && d.atRiskTotal) { %> <span class="text-xs opacity-70"><%= d.atRiskTotal %></span><% } %></a>
+        <% } %>
+      </div>
+      <form method="GET" action="<%= hams_url('/repairs') %>" class="flex flex-wrap items-end gap-2">
+        <% if (d.view !== 'open') { %><input type="hidden" name="status" value="<%= d.view %>"><% } %>
+        <input type="text" name="q" value="<%= d.q %>" placeholder="Tag, serial, model" class="<%= field %> w-44">
+        <% if (d.sites.length > 1) { %><select name="site" class="<%= field %>"><option value="">All locations</option><% for (const s of d.sites) { %><option <%= d.site === s ? 'selected' : '' %>><%= s %></option><% } %></select><% } %>
+        <button class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200">Filter</button>
+      </form>
+    </div>
+    <div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
+      <div class="overflow-x-auto"><table class="w-full min-w-[820px] text-sm">
+        <thead><tr class="text-left text-xs text-slate-500 uppercase border-b border-white/5">
+          <th class="px-5 py-3">Asset</th><th class="px-5 py-3">Site</th><th class="px-5 py-3">Condition</th><th class="px-5 py-3 text-right">Health</th><th class="px-5 py-3 text-right">Repairs</th><th class="px-5 py-3 text-right">Fault chance</th><th class="px-5 py-3">AI advice</th>
+        </tr></thead>
+        <tbody class="divide-y divide-white/5">
+          <% for (const a of d.list) { %>
+          <tr class="hover:bg-white/[0.02]">
+            <td class="px-5 py-3"><%- assetRow(a) %></td>
+            <td class="px-5 py-3 text-slate-300"><%= a.site || '—' %><% if (a.assigned_name) { %><div class="text-xs text-slate-500">with <%= a.assigned_name %></div><% } %></td>
+            <td class="px-5 py-3"><%- badge(a.condition) %><div class="text-[11px] text-slate-500 mt-1 whitespace-nowrap"><%= [a.fault_category && CATEGORIES[a.fault_category], a.condition_since && 'since ' + formatDate(a.condition_since)].filter(Boolean).join(' · ') %></div></td>
+            <td class="px-5 py-3 text-right"><span class="<%= tone[a.health.band] %> font-medium"><%= a.health.score %></span><div class="text-[11px] text-slate-500"><%= a.health.label %></div></td>
+            <td class="px-5 py-3 text-right text-slate-300"><%= a.repairs || 0 %><% if (a.last_repair_at) { %><div class="text-[11px] text-slate-500 whitespace-nowrap"><%= formatDate(a.last_repair_at) %></div><% } %></td>
+            <td class="px-5 py-3 text-right <%= a.fault.p >= 0.3 ? 'text-rose-300' : 'text-slate-400' %>"><%= pct(a.fault.p) %></td>
+            <td class="px-5 py-3 text-xs"><% if (a.advice && a.condition === 'faulty') { %><span class="<%= a.advice.action === 'scrap' ? 'text-rose-300' : 'text-violet-300' %>"><%= a.advice.label %></span><% } else { %><span class="text-slate-600">—</span><% } %></td>
+          </tr>
+          <% } %>
+          <% if (!d.list.length) { %><tr><td colspan="7" class="px-6 py-12 text-center text-slate-500"><%= d.view === 'open' && !d.q && !d.site ? 'Nothing is faulty, under repair or waiting after a repair right now.' : 'Nothing here for this filter.' %></td></tr><% } %>
+        </tbody>
+      </table></div>
+      <% if (d.total > d.list.length) { %><div class="px-5 py-3 text-xs text-slate-500 border-t border-white/5">Showing <%= d.list.length %> of <%= d.total %>: filter by location or search to narrow it.</div><% } %>
+    </div>
+  </div>
+
+  <div class="space-y-6 min-w-0">
+    <div class="<%= card %>">
+      <h2 class="font-heading font-semibold text-white flex items-center gap-2 mb-1"><i data-lucide="sparkles" class="w-4 h-4 text-violet-300"></i>Recurring faults</h2>
+      <p class="text-xs text-slate-500 mb-3"><%= d.faultsTotal %> fault<%= d.faultsTotal === 1 ? '' : 's' %> in the last 12 months; groups with 2 or more</p>
+      <% const groups = [['model', 'By model'], ['vendor', 'By vendor'], ['site', 'By location']]; let shown = 0; %>
+      <% for (const [k, title] of groups) { if (!d.insights[k].length) continue; shown++; %>
+      <div class="mb-3">
+        <div class="text-[11px] uppercase text-slate-500 mb-1"><%= title %></div>
+        <ul class="space-y-1.5 text-sm">
+          <% for (const g of d.insights[k]) { %>
+          <li class="flex justify-between gap-3"><span class="text-slate-200 min-w-0 truncate" title="<%= g.name %>"><%= g.name %></span>
+            <span class="text-xs text-slate-400 shrink-0"><%= g.faults %> faults on <%= g.units %> unit<%= g.units === 1 ? '' : 's' %> · <%= g.topShare %>% <%= g.top %></span></li>
+          <% } %>
+        </ul>
+      </div>
+      <% } %>
+      <% if (!shown) { %><p class="text-sm text-slate-500">No recurring faults yet.</p><% } %>
+    </div>
+
+    <div class="<%= card %>">
+      <div class="flex items-center justify-between gap-2 mb-1">
+        <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="activity" class="w-4 h-4 text-rose-300"></i>Likely to fail</h2>
+        <% if (d.atRiskTotal) { %><a href="<%= qs({ status: 'at_risk' }) %>" class="text-xs text-blue-400 hover:text-blue-300">All <%= d.atRiskTotal %> →</a><% } %>
+      </div>
+      <p class="text-xs text-slate-500 mb-3">30%+ chance of a fault in 90 days, or Poor health. The Asset Management Team is told each morning.</p>
+      <ul class="space-y-2 text-sm">
+        <% for (const a of d.atRisk) { %>
+        <li class="flex justify-between gap-3"><span class="min-w-0"><a href="<%= hams_url('/repairs/assets/' + a.id) %>" class="text-slate-200 hover:underline"><%= a.asset_tag %></a>
+          <span class="block text-xs text-slate-500 truncate"><%= [a.model_number, a.site].filter(Boolean).join(' · ') %></span></span>
+          <span class="text-right shrink-0"><span class="text-rose-300"><%= pct(a.fault.p) %></span><span class="block text-[11px] <%= tone[a.health.band] %>">health <%= a.health.score %></span></span></li>
+        <% } %>
+        <% if (!d.atRisk.length) { %><li class="text-slate-500">None right now.</li><% } %>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<% if (d.forecast.length) { %>
+<div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
+  <div class="px-6 pt-5 pb-3 flex flex-wrap items-center justify-between gap-2">
+    <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-300"></i>Stock forecast by location</h2>
+    <span class="text-xs text-slate-500">AI: joinees due without a laptop, plus how many more usually join, against laptops free for them (faulty and repaired ones left out)</span>
+  </div>
+  <div class="overflow-x-auto"><table class="w-full min-w-[820px] text-sm">
+    <thead><tr class="text-left text-xs text-slate-500 uppercase border-y border-white/5"><th class="px-6 py-2.5">Location</th><th class="px-6 py-2.5 text-right">Free for joinees</th><th class="px-6 py-2.5 text-right">Faulty</th><th class="px-6 py-2.5 text-right">Under repair</th><th class="px-6 py-2.5 text-right">Repaired</th><th class="px-6 py-2.5 text-right">Joinees due</th><th class="px-6 py-2.5">Outlook</th></tr></thead>
+    <tbody class="divide-y divide-white/5">
+      <% for (const r of d.forecast) { %>
+      <tr>
+        <td class="px-6 py-3 text-white"><a href="<%= qs({ site: r.site, status: 'all' }) %>" class="hover:underline"><%= r.site %></a></td>
+        <td class="px-6 py-3 text-right text-emerald-300"><%= r.for_joinees %></td>
+        <td class="px-6 py-3 text-right <%= r.faulty ? 'text-rose-300' : 'text-slate-500' %>"><%= r.faulty %></td>
+        <td class="px-6 py-3 text-right <%= r.under_repair ? 'text-orange-300' : 'text-slate-500' %>"><%= r.under_repair %></td>
+        <td class="px-6 py-3 text-right <%= r.repaired ? 'text-teal-300' : 'text-slate-500' %>"><%= r.repaired %></td>
+        <td class="px-6 py-3 text-right text-slate-300"><%= r.waiting != null ? r.waiting : '—' %><% if (r.expectedMore) { %><span class="text-xs text-slate-500"> +<%= r.expectedMore %> likely</span><% } %></td>
+        <td class="px-6 py-3"><% if (r.status) { %><span class="px-2 py-0.5 rounded-lg border text-xs font-semibold <%= outlookTone[r.status] %>"><%= { short: 'Short', low: 'Running low', ok: 'OK' }[r.status] %></span>
+          <span class="text-xs text-slate-400 ml-2"><%= r.text %></span><% } else { %><span class="text-xs text-slate-500">No joinees due</span><% } %></td>
+      </tr>
+      <% } %>
+    </tbody>
+  </table></div>
+</div>
+<% } %>

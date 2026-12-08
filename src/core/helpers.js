@@ -1,7 +1,15 @@
 const config = require('../config');
 
-// Mirrors PHP hams_url(): prefix APP_URL
+// Links and redirects inside the app: only APP_URL's path prefix, so pages keep working whichever
+// address the browser used (localhost, the machine's current IP, a host name).
+const appBasePath = new URL(config.appUrl).pathname.replace(/\/+$/, '');
 function hamsUrl(p = '') {
+  const path = '/' + String(p).replace(/^\/+/, '');
+  return appBasePath + path;
+}
+
+// Full address for links that leave the browser session (e-mails, logs, SSO callbacks).
+function absoluteUrl(p = '') {
   const path = '/' + String(p).replace(/^\/+/, '');
   return config.appUrl + (path === '/' ? '' : path);
 }
@@ -146,6 +154,6 @@ function isDefaultPassword(pw) { return DEFAULT_PASSWORDS.has(String(pw || '').t
 module.exports = {
   isDefaultPassword,
   qrDataUrl,
-  hamsUrl, e, nullableId, intOr, listParam, listIds, appendFilters, trimStr, sanitizeBody, extractCustomFields,
+  hamsUrl, absoluteUrl, e, nullableId, intOr, listParam, listIds, appendFilters, trimStr, sanitizeBody, extractCustomFields,
   HttpError, formatDate, formatDateTime, csvRow, timestampSlug, safeJson, avatarUrl
 };

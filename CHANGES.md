@@ -267,325 +267,64 @@ Files: `database/intune_devices.sql`, `bin/hams-cli.js`, `src/services/intuneSer
 `src/middleware/viewLocals.js`, `src/views/home.ejs`, `src/views/intune/index.ejs`,
 `src/views/import-data/index.ejs`, `src/views/layouts/main.ejs`, `tailwind.config.js`, `public/css/app.css`.
 
-## In-house AI layer, M1: foundation (2026-10-22)
+## Faulty & Repairs, with in-house AI
 
-The groundwork for AI features built in-house (no LLM, no API key, everything off by default). Plan and data
-audit: `docs/ai/EXISTING_SYSTEM_AUDIT.md`; design: `docs/ai/ARCHITECTURE.md`; operations: `docs/ai/RUNBOOK.md`.
+A new **Faulty & Repairs** page (sidebar > Core Systems) tracks each asset's condition, so that only
+healthy, fault-free laptops go to new joinees. It is additive: existing pages work as before, except for
+the allocation rules below. The AI runs in-house in Node (no LLM, no API key, no Python service).
 
-- **Settings > AI** (new): the AI master switch (also "AI Insights" on Feature Modules), one switch per
-  capability, snapshot history and last run, model registry, and a link to the inbox. Off by default; with
-  AI off every existing page behaves exactly as before (checked page by page against the old code).
-- **Feature snapshots & history** (first capability): each night, and 30 s after an import, records every
-  asset's AI features (changes only; a full copy on the first run of each month). It also records the
-  lifecycle events the register doesn't keep (retired, assigned, unassigned, site/location/status changed,
-  deleted), exactly when seen in the app or between two runs after a bulk import.
-- **AI Approvals** (`/ai/approvals`, new sidebar entry while AI is on): agents propose, people accept or reject.
-  Accepting applies the change through the existing service; every decision goes to the audit log and is
-  kept as a training label. Scoped like the Location Workspace (SPOCs see their own sites).
-- **Model registry** and the model contract (train / predict / explain / evaluate / save / load / version).
-- **Hooks:** the automation event bus also feeds in-process listeners; imports, maintenance and licence
-  changes now publish `import.applied`, `maintenance.logged` and `license.changed` (not rule triggers;
-  automation rules are unchanged).
-- **Migrations:** `database/ai.sql` (additive) and `database/ai.down.sql`; new `node bin/hams-cli.js migrate:rollback <file>`.
-  Not yet applied to `it_hams_v3`.
-- **Tests:** 10 → 25. New `npm run test:db` creates an empty `it_hams_test` (schema + seed, no company data).
-  Added a smoke test of every main page with AI off/on, AI foundation tests, and a migrate/rollback/migrate test.
-  `npm test` now runs files one at a time.
+- **Status updates:**
+  - the Asset Management Team (admins, asset managers) and Location SPOCs (at their sites) set an asset to
+    Available, Faulty, Under Repair, Repaired or Scrapped, with remarks (plus vendor and cost when repaired);
+  - each change records the date, who, site and location;
+  - the stock status follows in the same transaction (Faulty, In Repair, Repaired, In Stock, Scrapped), with
+    a stock-ledger line and an entry in the asset's Asset Lifecycle;
+  - a check-in as Damaged or Needs repair is recorded too.
+- **Allocation rules:**
+  - New Joinees (`laptopPool`) never drafts, offers or accepts a Faulty, Under Repair, Repaired, Scrapped or
+    Poor-health laptop. A draft whose laptop turns faulty is drafted again, and approval refuses one;
+  - Asset Planning, Laptop Predictions and the Location Workspace don't count them as free stock;
+  - anyone else can still get one from the asset page (replacement, temporary use) after ticking a warning;
+    a scrapped asset can't be assigned.
+- **Lifecycle:**
+  - each asset's stages: Procured → Allocated → Returned → Faulty → Under Repair → Repaired → Reallocated /
+    Scrapped (also in Asset Lifecycle);
+  - the asset page has a "Condition & repairs" card: condition, health score, repair count, last repair date
+    and fault chance.
+- **AI** (`src/ai/repairs/`):
+  - **Health score** 0–100 (Good / Watch / Poor) from age, warranty, repairs and recent faults, each point
+    explained;
+  - **Smart allocation:** the New Joinees agent drafts the healthiest fitting laptop;
+  - **Likely to fail:** the chance of a fault in 90 days, from the laptop's own faults, its model and its age.
+    Until faults are recorded, a typical rate stands (an empty history is not read as "never fails"). A
+    daily job (06:45, Settings > Automations) tells the Asset Management Team, each laptop again only after
+    30 days;
+  - **Repair or replace:** advised when an asset is marked Faulty, from the fault type, warranty, repairs,
+    age, health and cost against remaining value;
+  - **Fault tagging:** remarks are sorted into Battery, Screen, Keyboard, Software or Other as they are
+    typed, typos included. A person can pick another type, and the AI learns from it;
+  - **Plain-English search:** "laptops repaired twice in Pune", "battery faults this month";
+  - **Stock forecast** per location: free laptops for joinees against new joinees due in 30 days without a
+    draft, and the office's usual joining rate.
+- **Dashboard and reports:**
+  - counts for Faulty, Under Repair, Repaired and Available for new joinees;
+  - filters by status and location;
+  - recurring faults by model, vendor and location;
+  - Excel exports: repair history and lifecycle.
+- **Install:** `node bin/hams-cli.js migrate` applies `database/repairs.sql`: two new tables
+  (`asset_conditions`, `asset_condition_events`), three stock statuses, the `repairs` module and its
+  permissions. Take a backup first. Undo with the new `node bin/hams-cli.js migrate:rollback repairs.sql`:
+  assets on the new statuses go back to Damaged / In Stock / Disposed.
+- **Tests:**
+  - `tests/repairs-ai.test.js`: no database.
+  - `tests/repairs.test.js` and `tests/repairs-migration.test.js`: on a throwaway test database. Create it
+    with `node tools/setup-test-db.js`; the name comes from `TEST_DB_NAME`, default `it_hams_test`, and must
+    end in `_test`. They are skipped without one.
+  - The existing tests are unchanged and pass.
 
-Files: `database/ai.sql`, `database/ai.down.sql`, `database/seed.sql`, `bin/hams-cli.js`, `package.json`,
-`src/ai/**` (new), `src/routes/ai.js`, `src/views/settings/ai.ejs`, `src/views/ai/approvals.ejs` (new),
-`src/app.js`, `src/server.js`, `src/routes/admin.js`, `src/services/automationService.js`,
-`src/services/schedulerService.js`, `src/services/assetRegisterSync.js`, `src/services/importExportService.js`,
-`src/services/operationsService.js`, `src/services/inventoryService.js`, `src/services/inventoryWorkflowService.js`,
-`src/views/layouts/main.ejs`, `src/views/settings/_sidebar.ejs`, `public/css/app.css`, `tools/setup-test-db.js`,
-`tests/**`, `docs/ai/**`.
-
-## Fix: editing an asset wiped its register fields (2026-10-23)
-
-Saving an asset from Hardware > Edit, or updating it through the REST API, replaced its register fields
-(Machine Name, Processor, RAM, OS, PO #, FAMS, CTID, ...) with nothing, and the stock site derived from
-Machine Name became empty. The Edit form never sent those fields. `assetService.updateAsset` now keeps the
-fields a form doesn't send and overwrites only the ones it does. No real asset was affected: none had been
-edited since the import. Regression test: `tests/asset-edit.test.js`.
-
-## In-house AI layer, M2: data health and intake suggestions (2026-10-23)
-
-Two new capabilities, both off until switched on under Settings > AI. Measured results: `docs/ai/MODELS.md`.
-
-- **Data health.** Each night, and after imports, every active asset is scored 0–100, with each issue in
-  plain words:
-  - In Stock but returned to client or with a vendor,
-  - no or shared FAMS barcode, shared host name, serial duplicated in another spelling,
-  - no cost, cost far from similar assets, no supplier or purchase order, no warranty term,
-  - category that looks wrong, Machine Name used for notes, duplicate catalog spellings.
-  - New **Data Health** page (sidebar) with scores by location and module and the affected assets; an
-    **AI Insights** card on each asset page; a **Data health** card on the dashboard.
-  - On the real register the average is 83. Top issues: 7,547 not linked to a PO, 6,108 without a cost,
-    6,015 without a FAMS barcode, 1,787 "In Stock" but returned to the client.
-- **Fixes in AI Approvals.** Moving assets to the right category, proposed only when two independent
-  signals agree, and fixing two Asset Models entries filed as VM ("Latitude E5450", "OptiPlex 7010").
-  Accepting applies them through the normal asset and catalog services, with the same permission as by
-  hand. Fixes that no longer apply expire.
-- **Intake suggestions** on Register Asset:
-  - category, manufacturer and catalog model from the name and model number (99% correct on assets bought
-    since 2024 when trained on older ones), plus that model's usual warranty, supplier and cost;
-  - a warning when the serial (written differently), FAMS barcode or host name is already used;
-  - nothing is filled in until **Use** is clicked.
-- **Algorithms, all in-house:**
-  - Naive Bayes and logistic regression with temperature calibration,
-  - TF-IDF catalog matching with Platt scaling,
-  - Levenshtein / Damerau / Jaro-Winkler, MinHash + LSH.
-  - Training runs weekly in a worker thread, through the model registry.
-- **CLI:** `node bin/hams-cli.js ai:eval` measures the AI on the current data (read-only).
-- **Migration:** `database/ai_m2.sql` (additive: `ai_dq_runs`, `ai_dq_issues`, `ai_predictions`) with
-  `ai_m2.down.sql`. Applied to `it_hams_v3` on 2026-10-23 (with `ai.sql`), after a backup, with AI left off.
-- **Tests:** 25 → 50 (algorithms, rules, intake, the full M2 flow on the test database, the edit fix, a
-  smoke pass with every capability on).
-
-Files: `database/ai_m2.sql`, `database/ai_m2.down.sql`, `bin/hams-cli.js`, `src/ai/**`, `src/routes/ai.js`,
-`src/middleware/viewLocals.js`, `src/services/assetService.js`, `src/views/ai/**`, `src/views/settings/ai.ejs`,
-`src/views/assets/create.ejs`, `src/views/assets/show.ejs`, `src/views/home.ejs`, `src/views/layouts/main.ejs`,
-`public/css/app.css`, `tests/**`, `docs/ai/**`.
-
-## In-house AI layer, M3: smart search (2026-10-23)
-
-A new capability, **Smart search**, off until it is switched on under Settings > AI. When it is off, the search
-box works exactly as before.
-
-- **Hardware search box:**
-  - finds assets by any detail: tag, serial, host name, FAMS barcode, CTID, model, maker, category, status,
-    Asset Location, the site in Machine Name, specs (processor, RAM, OS), supplier, client / project, notes;
-  - lists the best matches first;
-  - forgives typing mistakes ("lattitude", "lenvo", a swapped serial character);
-  - understands synonyms: "lappy" = laptop, "BLR" = Bangalore, "L&T" / "TX" = Powai, "spare" = in stock,
-    "win11";
-  - completes an unfinished last word.
-  - Each extra word narrows the result. Everything the box found before is still found.
-  - A banner says what was understood. Each row shows a match percentage and why it matched.
-  - The Excel export contains the same assets, in the same order.
-- **Ctrl+K** now finds assets: up to 8, with match and why, ↑ ↓ and Enter, and a link to all results.
-  Opening one records the query as a search label (`ai_feedback`), for measuring on real searches later.
-- **Measured on the real register:**
-  - 1,100 labelled queries generated from it: MRR@10 goes from 36.4% (old search) to 97.3%, and queries with
-    no result from 62.9% to 0.1%;
-  - exact serial, tag, host name and FAMS searches stay at 100%;
-  - ranking takes 2.4 ms at p95; the list's database part takes 38 ms at p95.
-- **Algorithms, all in-house:** BM25F ranking over 15 weighted fields, a trigram index with bounded
-  optimal-string-alignment distance for typos, prefix completion, and a domain synonym dictionary.
-- **The index:**
-  - built in a worker thread (2.3 s);
-  - kept in memory (about 38 MB) and fresh within 30 s of any change;
-  - rebuilt nightly (02:30) and after imports;
-  - recorded in the model registry with its numbers.
-- **Database:** no new table, no migration.
-- **CLI:** `node bin/hams-cli.js ai:eval search` (read-only).
-- **Hooks in existing code:**
-  - `assetService` (an optional ranked id list for the search condition and the order);
-  - the Hardware list and export route;
-  - `assets/index.ejs`;
-  - the Ctrl+K palette in `layouts/main.ejs`.
-- **Tests:** 50 → 63. The test helper now refuses to run if a test is connected to any database other than
-  the test one.
-
-Files: `src/ai/search/**`, `src/ai/eval/searchEval.js`, `src/ai/eval/run.js`, `src/ai/flags.js`,
-`src/ai/index.js`, `src/ai/worker.js`, `src/ai/models/text/similarity.js`, `src/services/assetService.js`,
-`src/routes/assets.js`, `src/routes/ai.js`, `src/views/ai/_search_banner.ejs`, `src/views/ai/_search_why.ejs`,
-`src/views/ai/_palette_search.ejs`, `src/views/assets/index.ejs`, `src/views/layouts/main.ejs`,
-`src/views/settings/ai.ejs`, `bin/hams-cli.js`, `public/css/app.css`, `tests/ai-search.test.js`,
-`tests/smoke-pages.test.js`, `tests/helpers/testDb.js`, `docs/ai/**`.
-
-## In-house AI layer, M4: refresh risk and unusual assets (2026-10-23)
-
-Two new capabilities, both off until switched on under Settings > AI. Neither changes an asset.
-
-- **Refresh risk.** For every active laptop, desktop and thin client: the chance of being retired in the
-  next 6, 12 and 24 months, with a confidence and the reasons.
-  - Shown as a card on asset pages and as a dashboard map of expected retirements by location and age.
-  - **The method:** a Weibull model fitted to "current-status" data (the register says *whether* an asset was
-    retired, not *when*), with a piecewise shape for the refresh knee. Its covariates describe the machine
-    (RAM, a processor too old for Windows 11, warranty term).
-  - **On the real register** (20% of assets held out): laptops are predicted as well as the best age curve
-    fitted to the data (Brier 0.081, AUC 0.95, calibration error 0.02); a single Weibull shape gets 0.097.
-  - About 2,760 retirements are expected in the next 12 months (laptops ~2,190).
-  - Thin clients are weak (two purchase batches), and their confidence says so.
-- **Unusual assets.** Each night, active assets that look unusual next to the other assets of their model
-  (cost, RAM, processor, purchase date, warranty), held by someone with many devices, or 10+ years old and
-  still active (Isolation Forest).
-  - Listed on Alerts with up to 3 plain reasons each. Repeats are grouped.
-  - **Real issue / Expected** buttons record labels (no asset is changed), so the page shows how often the
-    detector is right.
-  - **On the real register:** 182 of 18,016 active assets flagged; corrupted test copies detected with AUC
-    0.90; 23 of the top 30 groups judged worth a look in a review by the developer.
-  - **Finding:** many 2022–2026 purchases are filed under 2010-era model names.
-- **Algorithms, all in-house:** complementary log-log regression with IRLS (Newton), a pool-adjacent-violators
-  isotonic curve as a baseline, and an Isolation Forest with counterfactual explanations.
-- **Database:** no new table. Results go to `ai_predictions`, versions to `ai_models`, reviews to
-  `ai_feedback`.
-- **CLI:** `node bin/hams-cli.js ai:eval lifecycle` and `ai:eval anomaly` (read-only).
-- **Hooks in existing code:** one include each in `assets/show.ejs`, `home.ejs` and `operations/alerts.ejs`.
-- **Tests:** 63 → 79.
-
-Files: `src/ai/models/weibullRisk.js`, `src/ai/models/isolationForest.js`, `src/ai/features/assetRows.js`,
-`src/ai/lifecycle/**`, `src/ai/anomaly/**`, `src/ai/eval/riskEval.js`, `src/ai/eval/run.js`, `src/ai/flags.js`,
-`src/ai/index.js`, `src/ai/worker.js`, `src/routes/ai.js`, `src/views/ai/_asset_risk.ejs`,
-`src/views/ai/_dashboard_lifecycle.ejs`, `src/views/ai/_alerts_anomalies.ejs`, `src/views/assets/show.ejs`,
-`src/views/home.ejs`, `src/views/operations/alerts.ejs`, `src/views/settings/ai.ejs`, `bin/hams-cli.js`,
-`public/css/app.css`, `tests/ai-risk.test.js`, `tests/smoke-pages.test.js`, `docs/ai/**`.
-
-## In-house AI layer, M5: cost forecast, refresh plan and licence compliance (2026-10-23)
-
-Two new capabilities, both off until switched on under Settings > AI. Nothing is bought or changed by either.
-
-- **Cost forecast** (dashboard): what replacing the assets expected to be retired will cost, quarter by
-  quarter, next to past purchase-order spend.
-  - On the real register: about 2,760 replacements, **≈ ₹ (figure kept out of the public copy) in the next 12 months**, against a past pace
-    of ≈ ₹ (figure kept out of the public copy) a year. The large 2021–22 laptop batches are reaching refresh age.
-  - **Spend timing is not forecastable from its own history:** Holt-Winters and three simple rules were all
-    off by more than an average quarter in a 2023–2026 backtest, because spend comes in waves. The card says
-    so and shows the need as the figure to plan with.
-- **Refresh Planning** (new page):
-  - Enter a budget and horizon; the AI picks which in-use assets to replace first (0/1 knapsack on the chance
-    of retirement per rupee), each with why.
-  - Excel export; sign-off through AI Approvals (accepting records the decision only).
-  - On the real register, ₹ (figure kept out of the public copy) covers 57% of the expected retirements of in-use laptops, desktops and thin
-    clients within 12 months.
-- **Licence compliance** (Alerts): 10 rules (over-allocation, expired but assigned, renewals due, leavers'
-  seats, unused seats, duplicate keys, …). **Dormant:** the register has no licence or software records yet;
-  it starts on its own when they arrive. Tested on synthetic licences.
-- **Algorithms, all in-house:**
-  - Holt-Winters exponential smoothing (damped trend, grid-searched weights, rolling backtest);
-  - 0/1 knapsack (greedy + dynamic programme that never exceeds the budget);
-  - replacement need from the refresh-risk curves.
-- **Not done:** the book-value forecast. There is no depreciation policy (Phase 0, Q2); the existing
-  calculation is unchanged.
-- **Database:** no new table. Refresh-risk scores now also keep quarterly risk points.
-- **CLI:** `node bin/hams-cli.js ai:eval cost` (read-only).
-- **Hooks in existing code:** one include each in `home.ejs` and `operations/alerts.ejs`, and a sidebar link
-  in `layouts/main.ejs`.
-- **Tests:** 79 → 90.
-
-Files: `src/ai/models/holtWinters.js`, `src/ai/models/knapsack.js`, `src/ai/cost/**`, `src/ai/compliance/**`,
-`src/ai/eval/costEval.js`, `src/ai/eval/run.js`, `src/ai/lifecycle/run.js`, `src/ai/flags.js`, `src/ai/index.js`,
-`src/routes/ai.js`, `src/views/ai/_dashboard_cost.ejs`, `src/views/ai/planning.ejs`, `src/views/ai/_alerts_compliance.ejs`,
-`src/views/home.ejs`, `src/views/operations/alerts.ejs`, `src/views/layouts/main.ejs`, `bin/hams-cli.js`,
-`public/css/app.css`, `tests/ai-cost.test.js`, `tests/smoke-pages.test.js`, `docs/ai/**`.
-
-## In-house AI layer, M6: questions in plain language (2026-10-23)
-
-One new capability, off until switched on under Settings > AI. It only reads.
-
-- **Ask in Ctrl+K and on Hardware:** "laptops in Pune with warranty expiring next month", "how many
-  desktops are in stock at Mindspace", "who has HAMS-…", "which laptops are due for refresh".
-  - The answer gives a count, examples, the filters it understood (removable chips), how sure it is and why.
-  - "Not what I meant" keeps the question for the seed set (Settings > AI lists them).
-  - Requests to change something are refused with a link to where a person does it.
-- **No LLM and no SQL from the question:**
-  - rule-based entities from the register's own vocabularies (categories, makers, models, sites and site
-    codes, CTIDs, dates, RAM, OS, statuses, data issues), with typo tolerance;
-  - an intent classifier trained from scratch on 265 seed questions (Naive Bayes vs logistic regression
-    by cross-validation);
-  - the result is whitelisted Hardware filters run by the existing, parameterised `assetService`, in the
-    user's location scope.
-- **AssistantAgent:** the first agent, with a goal, a whitelist of read-only tools (existing services),
-  thresholds and escalation (`src/ai/agents/`).
-- **New Hardware filters** (also usable in links): place, holder, warranty and purchase dates, RAM, OS,
-  refresh risk high, unusual, data issue, sort.
-- **Measured** (93 hand-written questions):
-  - intent 100%;
-  - entities F1 97.6% (precision 95.4%, recall 100%);
-  - SQL-safety fuzz: 553 questions, 0 values outside the whitelist;
-  - 0.1 ms per question;
-  - cross-validated 85.1% on the seed set.
-  - Three rules were tuned after seeing test-set errors, so the cross-validated figure is the conservative
-    one.
-- **Database:** no new table. It writes the intent model and the missed questions to the AI tables only.
-- **CLI:** `node bin/hams-cli.js ai:eval nl` (read-only).
-- **Hooks in existing code:**
-  - optional filters in `assetService` (ignored unless given);
-  - `?ask=` and the banner in the Hardware route and view;
-  - the Ask mode include in `layouts/main.ejs`.
-- **Tests:** 90 → 104.
-
-Files: `src/ai/nl/**`, `src/ai/agents/**`, `src/ai/eval/nlEval.js`, `src/ai/eval/run.js`, `src/ai/flags.js`,
-`src/services/assetService.js`, `src/routes/assets.js`, `src/routes/ai.js`, `src/views/assets/index.ejs`,
-`src/views/ai/_ask_banner.ejs`, `src/views/ai/_palette_ask.ejs`, `src/views/ai/_palette_search.ejs`,
-`src/views/layouts/main.ejs`, `src/views/settings/ai.ejs`, `bin/hams-cli.js`, `public/css/app.css`,
-`tests/ai-nl.test.js`, `tests/smoke-pages.test.js`, `docs/ai/**`. Real CTIDs, asset tags, FAMS numbers and
-serials used as examples in the AI code, tests and docs were replaced with made-up ones (checked against the
-register).
-
-## In-house AI layer, M7: agents and the orchestrator (2026-10-23)
-
-One new capability, "Agents working together", off until switched on. It needs `ai_m7.sql`
-(`node bin/hams-cli.js migrate`: two new `ai_*` tables and one column on an AI table, reversible).
-
-- **Eight agents, one per module:**
-  - Intake, DataQuality, Maintenance, Anomaly, LifecycleCost, Compliance, Assistant and Report.
-  - Each has a goal, a whitelist of read-only tools over the existing services, thresholds and escalation.
-  - None can change data.
-- **The orchestrator:**
-  - Routes events (asset added or changed, repair logged, licence changed, import finished) and requests
-    (Review now, questions, the daily briefing) to task graphs.
-  - Runs independent agents side by side, with timeouts and retries; scans go through the existing job runner.
-  - Shares a blackboard between the agents.
-  - Weighs their claims by confidence and track record. Agreement → a recommendation; disagreement or doubt →
-    a recommendation marked "Closer look" with the options.
-  - Stores a full trace of every run (AI Runs).
-- **AI Approvals, full inbox:**
-  - filters (agent, kind, closer look, confidence, location, text, order) with counts;
-  - bulk accept and reject (each item checked on its own);
-  - picking another option when agents disagree (recorded as "edited"; it teaches the agents' weights);
-  - a link from each recommendation to the run that produced it.
-- **Repair or replace:** after repeated or expensive repairs, a sign-off recommendation that changes nothing.
-- **Daily briefing** (05:00): a few plain sentences on data health, refresh risk, cost, unusual assets,
-  licences and what waits for a decision.
-- **Measured on the real register** (read-only, 422 assets):
-  - median 198 ms per asset review;
-  - on the 22 assets data health says are mis-filed: 6 agreed by both agents (recommended), 13 disputed by the
-    intake model (sent for a closer look).
-  - Maintenance and compliance have no data yet (0 records).
-- **CLI:** `node bin/hams-cli.js ai:eval agents` (read-only).
-- **Hooks in existing code:** one include on the asset page, a sidebar link, and the import scan stepping
-  aside while the agents run it.
-- **Tests:** 104 → 123.
-
-Files: `database/ai_m7.sql`, `database/ai_m7.down.sql`, `src/ai/agents/**`, `src/ai/orchestrator/**`,
-`src/ai/eval/agentsEval.js`, `src/ai/eval/run.js`, `src/ai/flags.js`, `src/ai/index.js`,
-`src/ai/governance/approvals.js`, `src/routes/ai.js`, `src/views/ai/approvals.ejs`, `src/views/ai/runs.ejs`,
-`src/views/ai/run.ejs`, `src/views/ai/_asset_agents.ejs`, `src/views/settings/ai.ejs`, `src/views/assets/show.ejs`,
-`src/views/layouts/main.ejs`, `bin/hams-cli.js`, `public/css/app.css`, `tests/ai-agents.test.js`,
-`tests/ai-migration.test.js`, `tests/smoke-pages.test.js`, `docs/ai/**`.
-
-## In-house AI layer, M8: governance, the feedback loop, drift (2026-10-23)
-
-The last milestone: the AI learns from people's decisions, watches its own inputs, and admins can retrain,
-roll back and pin models from Settings > AI. Drift checks need `ai_m8.sql` (one new `ai_*` table,
-reversible). Everything else works without it.
-
-- **Models** (Settings > AI):
-  - each model's purpose, versions and test numbers;
-  - Retrain now;
-  - for the intake and refresh-risk models: roll back or activate a version, which pins it so scheduled
-    retraining can't replace it; Unpin;
-  - the models rebuilt on every run say why they have no rollback.
-- **Drift** (daily 05:30, Settings > AI > Drift report):
-  - PSI per feature and the KS test, comparing the register with the data each version learnt from;
-  - significant drift is audited and starts a retrain (unless pinned).
-  - On the real register, purchases since 2024 differ strongly from older ones (laptops 63% → 98%, Windows 11
-    18% → 85%, cost +51%), so retraining will matter as the fleet renews.
-- **The feedback loop:**
-  - rejected recommendations are not proposed again unless they change;
-  - 20+ category decisions retrain the intake model;
-  - missed questions can be taught on Settings > AI, and the classifier learns them;
-  - a Feedback section shows acceptance by kind and model version, unusual-asset precision, real-click search
-    quality and the latest overrides.
-- **Audit:** model activations, rollbacks, pins, kept candidates, retrain requests, drift alerts and taught
-  questions are all in the audit log.
-- **CLI:** `node bin/hams-cli.js ai:eval drift` (read-only).
-- **Tests:** 123 → 136.
-
-Files: `database/ai_m8.sql`, `database/ai_m8.down.sql`, `src/ai/governance/{drift,driftSpecs,driftCheck,feedback,models}.js`,
-`src/ai/governance/registry.js`, `src/ai/governance/approvals.js`, `src/ai/agents/assistant.js`, `src/ai/intake/training.js`,
-`src/ai/lifecycle/run.js`, `src/ai/eval/driftEval.js`, `src/ai/eval/run.js`, `src/ai/index.js`, `src/routes/ai.js`,
-`src/views/settings/ai.ejs`, `src/views/settings/ai-drift.ejs`, `bin/hams-cli.js`, `public/css/app.css`,
-`tests/ai-governance.test.js`, `tests/ai-migration.test.js`, `tests/smoke-pages.test.js`, `docs/ai/**`.
+Files: `database/repairs{,.down}.sql`, `database/seed.sql`, `src/ai/repairs/*`, `src/ai/models/*` and
+`src/ai/eval/metrics.js` (small Naive Bayes / text helpers), `src/services/repairs/*`, `src/routes/repairs.js`,
+`src/views/repairs/*`, hooks in `src/app.js`, `src/views/layouts/main.ejs`, `bin/hams-cli.js`,
+`src/services/{assetService,newJoineeService,assetLifecycleService,assetPlanningService,laptopInventoryService,locationSpocService,timelineService,schedulerService}.js`,
+`src/routes/assets.js`, `src/views/assets/show.ejs`, `public/css/app.css`, and
+`tests/{repairs-ai,repairs,repairs-migration}.test.js`, `tests/helpers/testDb.js`, `tools/setup-test-db.js`.

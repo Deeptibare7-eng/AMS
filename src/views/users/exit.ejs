@@ -1,0 +1,55 @@
+<div class="flex items-center gap-3 mb-8">
+  <a href="<%= hams_url('/users/' + user.id) %>" class="p-2 rounded-xl hover:bg-white/5 text-slate-400"><i data-lucide="arrow-left" class="w-5 h-5"></i></a>
+  <div>
+    <h1 class="font-heading text-2xl md:text-3xl font-bold text-white">Employee exit — <%= user.name %></h1>
+    <p class="text-sm text-slate-500"><%= user.employee_id || '' %> · everything they hold is returned to IT; their earlier and current allocation history stays on each device.</p>
+  </div>
+</div>
+
+<%- await include('_offboard_panel', { offboardUserId: user.id }) %>
+
+<% if (user.status === 'archived' && user.exit_date) { %>
+<div class="bg-slate-500/10 border border-slate-500/20 rounded-2xl p-5 text-sm text-slate-300">
+  <%= user.name %> exited on <%= formatDate(user.exit_date) %><%= user.exit_reason ? ' (' + user.exit_reason + ')' : '' %>.
+</div>
+<% } else { %>
+<form method="POST" action="<%= hams_url('/users/' + user.id + '/exit') %>" class="space-y-6"
+      onsubmit="return confirm(<%= JSON.stringify('Return everything ' + user.name + ' holds to IT and mark them as exited? They will no longer be able to sign in.') %>)">
+  <%- csrf_field %>
+  <div class="bg-hams-card border border-white/5 rounded-3xl p-6 grid sm:grid-cols-2 gap-4">
+    <label class="block"><span class="block text-xs font-medium text-slate-400 mb-1.5">Last working day *</span>
+      <input type="date" name="exit_date" value="<%= today %>" required class="w-full px-4 py-2.5 rounded-xl bg-hams-bg border border-white/10 text-sm"></label>
+    <label class="block"><span class="block text-xs font-medium text-slate-400 mb-1.5">Reason</span>
+      <input type="text" name="reason" maxlength="255" placeholder="Resignation, end of contract…" class="w-full px-4 py-2.5 rounded-xl bg-hams-bg border border-white/10 text-sm"></label>
+  </div>
+
+  <div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
+    <h2 class="font-heading font-semibold text-white px-6 pt-6 pb-2">Devices to return (<%= assets.length %>)</h2>
+    <p class="px-6 pb-4 text-xs text-slate-500">"Return to IT — format first" puts the device in the Preparation queue: it can be allocated again only after IT has wiped and re-imaged it.</p>
+    <div class="table-responsive"><table class="w-full min-w-[640px] text-sm">
+      <thead><tr class="text-left text-xs text-slate-500 uppercase border-b border-white/5"><th class="px-6 py-3">Device</th><th class="px-6 py-3">Tag / serial</th><th class="px-6 py-3">Return condition</th></tr></thead>
+      <tbody class="divide-y divide-white/5">
+        <% for (const a of assets) { %>
+        <tr>
+          <td class="px-6 py-3"><a href="<%= hams_url('/assets/' + a.id) %>" class="text-white hover:text-blue-400"><%= a.name %></a><div class="text-xs text-slate-500"><%= a.category || '' %> <%= a.model_number || '' %></div></td>
+          <td class="px-6 py-3 font-mono text-xs text-slate-400"><%= a.asset_tag %><br><%= a.serial_number || '' %></td>
+          <td class="px-6 py-3"><select name="condition_<%= a.id %>" class="px-3 py-2 rounded-xl bg-hams-bg border border-white/10 text-sm">
+            <% for (const [k, label] of Object.entries(conditions)) { %><option value="<%= k %>" <%= k === 'needs_preparation' ? 'selected' : '' %>><%= label %></option><% } %>
+          </select></td>
+        </tr>
+        <% } %>
+        <% if (!assets.length) { %><tr><td colspan="3" class="px-6 py-8 text-center text-slate-500">No devices assigned.</td></tr><% } %>
+      </tbody>
+    </table></div>
+    <% if (accessories.length || licenses.length) { %>
+    <div class="px-6 py-4 border-t border-white/5 text-sm text-slate-400">
+      Also returned: <%= accessories.map(x => x.name + (x.qty > 1 ? ' ×' + x.qty : '')).concat(licenses.map(l => l.name + ' (licence)')).join(', ') %>.
+    </div>
+    <% } %>
+  </div>
+
+  <div class="flex justify-end">
+    <button class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-medium">Return items &amp; mark exited</button>
+  </div>
+</form>
+<% } %>

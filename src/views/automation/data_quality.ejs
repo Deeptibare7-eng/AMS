@@ -1,0 +1,217 @@
+<%
+  const card = 'bg-hams-card border border-white/5 rounded-3xl p-6';
+  const field = 'px-3 py-1.5 rounded-xl bg-hams-bg border border-white/10 text-sm outline-none focus:border-blue-500';
+  const fmt = v => Number(v || 0).toLocaleString('en-IN');
+  const inv = r.invoices;
+  const tabs = [
+    ['models', 'Model names', r.models.groups, 'spell-check'],
+    ['invoices', 'No invoice', inv.total, 'receipt'],
+    ['tags', 'Missing service tags', r.tags.total, 'tag'],
+    ['dupes', 'Duplicate serials', r.dupes.groups, 'copy'],
+    ['dates', 'Dates to check', r.dates.total + r.dates.stale.total, 'calendar-x'],
+    ['history', 'History', recent.length, 'history']
+  ];
+  const btn = 'px-3 py-1.5 rounded-xl text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 inline-flex items-center gap-1.5';
+  const empty = (title, hint) => `<div class="text-center py-10"><i data-lucide="circle-check" class="w-9 h-9 text-emerald-500/70 mx-auto mb-2"></i><div class="text-white font-medium">${title}</div>${hint ? `<p class="text-sm text-slate-500 mt-1">${hint}</p>` : ''}</div>`;
+%>
+<div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+  <div class="min-w-0">
+    <h1 class="font-heading text-2xl md:text-3xl font-bold text-white flex items-center gap-3"><i data-lucide="shield-check" class="w-7 h-7 text-emerald-400"></i>Data Quality</h1>
+    <p class="text-sm text-slate-500 mt-1 max-w-3xl">Checks the register for missing service tags, duplicate serials, assets with no invoice, model names spelt more than one way and dates that look wrong. Each fix is a suggestion: nothing changes until you approve it, and every approved fix can be undone under History.</p>
+  </div>
+  <% if (!canEdit) { %><span class="px-3 py-1.5 rounded-xl text-xs border bg-white/5 text-slate-400 border-white/10">View only: fixes need permission to edit assets</span><% } %>
+</div>
+
+<div class="flex flex-wrap gap-2 mb-6">
+  <% for (const [k, label, n, icon] of tabs) { %>
+  <a href="<%= hams_url('/ai/data-quality?tab=' + k) %>" class="px-3.5 py-2 rounded-xl text-sm border inline-flex items-center gap-2 <%= tab === k ? 'bg-white/10 border-white/20 text-white' : 'border-white/5 text-slate-400 hover:text-white' %>">
+    <i data-lucide="<%= icon %>" class="w-4 h-4"></i><%= label %> <span class="text-xs <%= n ? 'text-amber-300' : 'text-slate-500' %>"><%= fmt(n) %></span>
+  </a>
+  <% } %>
+</div>
+
+<% if (tab === 'models') { %>
+<div class="<%= card %>">
+  <h2 class="font-heading font-semibold text-white mb-1">Model names spelt more than one way</h2>
+  <p class="text-xs text-slate-500 mb-4">Grouped when the names match once case, spaces, punctuation and the maker's name are ignored (“Dell Latitude 5440” = “Latitude 5440”; “Latitude E5440” is a different model). Pick the spelling to keep: the other spellings are renamed to it. Only the model name text on the asset changes.</p>
+  <% if (!r.models.rows.length) { %><%- empty('Every model is spelt one way.') %><% } else { %>
+  <div class="space-y-3">
+    <% for (const g of r.models.rows) { %>
+    <form method="POST" action="<%= hams_url('/ai/data-quality/fix') %>" class="rounded-2xl border border-white/5 p-4 flex flex-wrap items-center gap-4" x-data="{ busy: false }"
+          @submit="if (!confirm('Rename <%= g.to_change %> asset(s) to the spelling you picked? You can undo this under History.')) { $event.preventDefault(); return; } busy = true">
+      <%- csrf_field %><input type="hidden" name="kind" value="model_name"><input type="hidden" name="key" value="<%= g.key %>">
+      <div class="flex flex-wrap gap-3 flex-1 min-w-[16rem]">
+        <% g.spellings.forEach((s, i) => { %>
+        <label class="inline-flex items-center gap-2 text-sm px-3 py-1.5 rounded-xl border border-white/10 cursor-pointer has-[:checked]:border-emerald-500/50 has-[:checked]:bg-emerald-500/10">
+          <input type="radio" name="to" value="<%= s.name %>" <%= i === 0 ? 'checked' : '' %> <%= canEdit ? '' : 'disabled' %> class="accent-emerald-500">
+          <span class="text-white"><%= s.name %></span><span class="text-xs text-slate-500"><%= fmt(s.n) %></span>
+        </label>
+        <% }) %>
+      </div>
+      <% if (canEdit) { %><button class="<%= btn %>" :disabled="busy"><i data-lucide="check" class="w-3.5 h-3.5"></i><span x-text="busy ? 'Applying…' : 'Use this spelling'">Use this spelling</span></button><% } %>
+    </form>
+    <% } %>
+  </div>
+  <% if (r.models.groups > r.models.rows.length) { %><p class="text-[11px] text-slate-500 mt-3">Showing <%= r.models.rows.length %> of <%= fmt(r.models.groups) %> groups (most assets to rename first).</p><% } %>
+  <% } %>
+</div>
+<% } %>
+
+<% if (tab === 'invoices') { %>
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+  <div class="rounded-3xl p-5 border bg-hams-card border-white/5"><div class="text-xs text-emerald-300 font-medium">Can be linked now</div><div class="text-2xl font-bold text-white mt-1"><%= fmt(inv.linkable) %></div><div class="text-[11px] text-slate-500 mt-1">invoice already on file</div></div>
+  <div class="rounded-3xl p-5 border bg-hams-card border-white/5"><div class="text-xs text-amber-300 font-medium">Invoice not on file</div><div class="text-2xl font-bold text-white mt-1"><%= fmt(inv.unknown) %></div><div class="text-[11px] text-slate-500 mt-1"><%= fmt(inv.unknown_numbers) %> invoice number(s) to upload</div></div>
+  <div class="rounded-3xl p-5 border bg-hams-card border-white/5"><div class="text-xs text-rose-300 font-medium">No invoice number</div><div class="text-2xl font-bold text-white mt-1"><%= fmt(inv.placeholder) %></div><div class="text-[11px] text-slate-500 mt-1">blank, “NA”, “0”…</div></div>
+  <div class="rounded-3xl p-5 border bg-hams-card border-white/5"><div class="text-xs text-slate-300 font-medium">Client or vendor provided</div><div class="text-2xl font-bold text-white mt-1"><%= fmt(inv.provided) %></div><div class="text-[11px] text-slate-500 mt-1">no invoice expected</div></div>
+</div>
+<div class="<%= card %> mb-6">
+  <h2 class="font-heading font-semibold text-white mb-1">Link to an invoice already on file</h2>
+  <p class="text-xs text-slate-500 mb-4">These assets' “Invoice No.” matches exactly one invoice in Procurement, but the asset isn't linked to it.</p>
+  <% if (!inv.links.length) { %><%- empty('Nothing to link.', 'Every asset whose invoice number matches an invoice on file is already linked to it.') %><% } else { %>
+  <div class="overflow-x-auto"><table class="w-full text-sm min-w-[640px]">
+    <thead class="text-left text-[11px] uppercase tracking-wider text-slate-500 border-b border-white/5"><tr><th class="py-2 pr-4">Invoice</th><th class="py-2 pr-4">Vendor</th><th class="py-2 pr-4">Assets</th><th class="py-2"></th></tr></thead>
+    <tbody class="divide-y divide-white/5">
+      <% for (const l of inv.links) { %>
+      <tr>
+        <td class="py-2 pr-4 text-white"><%= l.invoice_number %><div class="text-xs text-slate-500"><%= [l.po_number && 'PO ' + l.po_number, l.purchase_date].filter(Boolean).join(' · ') %></div></td>
+        <td class="py-2 pr-4 text-slate-300"><%= l.vendor || '—' %></td>
+        <td class="py-2 pr-4 text-xs text-slate-400"><span class="text-slate-200 font-medium"><%= fmt(l.n) %></span> · <%= l.tags.join(', ') %><%= l.more ? ' +' + l.more : '' %></td>
+        <td class="py-2 text-right"><% if (canEdit) { %>
+          <form method="POST" action="<%= hams_url('/ai/data-quality/fix') %>" x-data="{ busy: false }" @submit="if (!confirm('Link <%= l.n %> asset(s) to invoice <%= String(l.invoice_number).replace(/['\\]/g, '') %>?')) { $event.preventDefault(); return; } busy = true">
+            <%- csrf_field %><input type="hidden" name="kind" value="invoice_link"><input type="hidden" name="procurement_id" value="<%= l.procurement_id %>">
+            <button class="<%= btn %>" :disabled="busy"><i data-lucide="link" class="w-3.5 h-3.5"></i><span x-text="busy ? 'Linking…' : 'Link'">Link</span></button>
+          </form><% } %></td>
+      </tr>
+      <% } %>
+    </tbody>
+  </table></div>
+  <% } %>
+</div>
+<div class="<%= card %>">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-1">
+    <h2 class="font-heading font-semibold text-white">Invoice numbers with no invoice on file</h2>
+    <a href="<%= hams_url('/ai/invoices') %>" class="text-xs text-blue-400 hover:text-blue-300">Upload invoices →</a>
+  </div>
+  <p class="text-xs text-slate-500 mb-4">Upload these on AI Invoice Upload so their assets can be linked. Most assets first.</p>
+  <% if (!inv.unknown_top.length) { %><%- empty('Every invoice number has an invoice on file.') %><% } else { %>
+  <div class="flex flex-wrap gap-2">
+    <% for (const u of inv.unknown_top) { %><a href="<%= hams_url('/assets?search=' + encodeURIComponent(u.invoice)) %>" class="px-2.5 py-1 rounded-lg border border-white/10 text-xs text-slate-300 hover:text-white"><%= u.invoice %> <span class="text-slate-500"><%= fmt(u.n) %></span></a><% } %>
+  </div>
+  <% } %>
+</div>
+<% } %>
+
+<% if (tab === 'tags') { %>
+<div class="<%= card %>">
+  <h2 class="font-heading font-semibold text-white mb-1">Missing service tags</h2>
+  <p class="text-xs text-slate-500 mb-4">Physical assets with no serial, or a placeholder such as “NA”, “0” or “TBD”. Type the service tag from the device: it must not belong to another asset.</p>
+  <% if (!r.tags.rows.length) { %><%- empty('Every physical asset has a service tag.') %><% } else { %>
+  <div class="overflow-x-auto"><table class="w-full text-sm min-w-[640px]">
+    <thead class="text-left text-[11px] uppercase tracking-wider text-slate-500 border-b border-white/5"><tr><th class="py-2 pr-4">Asset</th><th class="py-2 pr-4">Now</th><th class="py-2 pr-4">With</th><th class="py-2">Service tag</th></tr></thead>
+    <tbody class="divide-y divide-white/5">
+      <% for (const a of r.tags.rows) { %>
+      <tr>
+        <td class="py-2 pr-4"><a href="<%= hams_url('/assets/' + a.id) %>" class="text-blue-400 hover:text-blue-300"><%= a.asset_tag %></a><div class="text-xs text-slate-500"><%= [a.category, a.model_number || a.name].filter(Boolean).join(' · ') %></div></td>
+        <td class="py-2 pr-4 font-mono text-xs text-slate-400"><%= a.serial_number || '(blank)' %></td>
+        <td class="py-2 pr-4 text-slate-300"><%= a.holder || '—' %></td>
+        <td class="py-2"><% if (canEdit) { %>
+          <form method="POST" action="<%= hams_url('/ai/data-quality/fix') %>" class="flex gap-2" x-data="{ busy: false }" @submit="busy = true">
+            <%- csrf_field %><input type="hidden" name="kind" value="service_tag"><input type="hidden" name="asset_id" value="<%= a.id %>">
+            <input name="serial" required minlength="3" maxlength="60" pattern="[A-Za-z0-9][A-Za-z0-9 ._\/\-]{2,59}" placeholder="e.g. 5CG1234XYZ" class="<%= field %> w-40 font-mono">
+            <button class="<%= btn %>" :disabled="busy"><span x-text="busy ? 'Saving…' : 'Save'">Save</span></button>
+          </form><% } else { %><span class="text-xs text-slate-500">—</span><% } %></td>
+      </tr>
+      <% } %>
+    </tbody>
+  </table></div>
+  <% if (r.tags.total > r.tags.rows.length) { %><p class="text-[11px] text-slate-500 mt-3">Showing <%= r.tags.rows.length %> of <%= fmt(r.tags.total) %>.</p><% } %>
+  <% } %>
+</div>
+<% } %>
+
+<% if (tab === 'dupes') { %>
+<div class="<%= card %>">
+  <h2 class="font-heading font-semibold text-white mb-1">Duplicate serials</h2>
+  <p class="text-xs text-slate-500 mb-4">Assets whose serials are the same once spaces, dashes and case are ignored. Usually one record is a duplicate or has a typo: check the device and correct the wrong one, or retire the duplicate from the asset page.</p>
+  <% if (!r.dupes.rows.length) { %><%- empty('No duplicate serials.') %><% } else { %>
+  <div class="space-y-3">
+    <% for (const g of r.dupes.rows) { %>
+    <div class="rounded-2xl border border-white/5 p-4">
+      <div class="text-xs text-slate-500 mb-2">Serial <span class="font-mono text-slate-200"><%= g.k %></span> on <%= g.n %> assets</div>
+      <div class="space-y-2">
+        <% for (const a of g.assets) { %>
+        <div class="flex flex-wrap items-center gap-3 text-sm">
+          <a href="<%= hams_url('/assets/' + a.id) %>" class="text-blue-400 hover:text-blue-300 w-32"><%= a.asset_tag %></a>
+          <span class="font-mono text-xs text-slate-400 w-32"><%= a.serial %></span>
+          <span class="text-slate-300 flex-1 min-w-[10rem]"><%= a.model || '—' %> · <%= a.status %></span>
+          <% if (canEdit) { %>
+          <form method="POST" action="<%= hams_url('/ai/data-quality/fix') %>" class="flex gap-2" x-data="{ busy: false }" @submit="busy = true">
+            <%- csrf_field %><input type="hidden" name="kind" value="service_tag"><input type="hidden" name="from" value="dupes"><input type="hidden" name="asset_id" value="<%= a.id %>">
+            <input name="serial" required minlength="3" maxlength="60" pattern="[A-Za-z0-9][A-Za-z0-9 ._\/\-]{2,59}" placeholder="Correct serial" class="<%= field %> w-36 font-mono">
+            <button class="px-3 py-1.5 rounded-xl text-xs bg-white/10 hover:bg-white/15 text-white" :disabled="busy"><span x-text="busy ? 'Saving…' : 'Correct'">Correct</span></button>
+          </form>
+          <% } %>
+        </div>
+        <% } %>
+      </div>
+    </div>
+    <% } %>
+  </div>
+  <% } %>
+</div>
+<% } %>
+
+<% if (tab === 'dates') { %>
+<div class="grid lg:grid-cols-2 gap-6">
+  <div class="<%= card %>">
+    <h2 class="font-heading font-semibold text-white mb-1">Purchase and warranty dates</h2>
+    <p class="text-xs text-slate-500 mb-4">Bought before 2005 or in the future, or a warranty that ends before the purchase. These skew Asset Aging and the replacement forecast: correct them on the asset.</p>
+    <% if (!r.dates.rows.length) { %><%- empty('All purchase and warranty dates look right.') %><% } else { %>
+    <table class="w-full text-sm"><tbody class="divide-y divide-white/5">
+      <% for (const a of r.dates.rows) { %>
+      <tr><td class="py-2 pr-3"><a href="<%= hams_url('/assets/' + a.id + '/edit') %>" class="text-blue-400 hover:text-blue-300"><%= a.asset_tag %></a><div class="text-xs text-slate-500"><%= a.model_number || a.name %></div></td>
+        <td class="py-2 pr-3 text-amber-300 text-xs"><%= a.problem %></td><td class="py-2 text-xs text-slate-400 whitespace-nowrap">bought <%= a.purchase_date || '—' %><br>warranty <%= a.warranty_expiry || '—' %></td></tr>
+      <% } %>
+    </tbody></table>
+    <% } %>
+  </div>
+  <div class="<%= card %>">
+    <h2 class="font-heading font-semibold text-white mb-1">In stock for more than <%= r.dates.staleYears %> years</h2>
+    <p class="text-xs text-slate-500 mb-4">Their stock-in date (added to the register, last returned, or the date in the machine name) is over <%= r.dates.staleYears %> years ago. Check they still exist: retire or recycle them, or correct the date.</p>
+    <% if (!r.dates.stale.rows.length) { %><%- empty('No stock older than ' + r.dates.staleYears + ' years.') %><% } else { %>
+    <div class="max-h-[30rem] overflow-y-auto"><table class="w-full text-sm"><tbody class="divide-y divide-white/5">
+      <% for (const a of r.dates.stale.rows) { %>
+      <tr><td class="py-2 pr-3"><a href="<%= hams_url('/assets/' + a.id) %>" class="text-blue-400 hover:text-blue-300"><%= a.asset_tag %></a><div class="text-xs text-slate-500"><%= [a.category, a.name].filter(Boolean).join(' · ') %></div></td>
+        <td class="py-2 pr-3 text-xs text-slate-400">since <%= a.since %> (<%= a.from %>)</td><td class="py-2 text-right text-amber-300 text-xs whitespace-nowrap"><%= fmt(a.days) %> days</td></tr>
+      <% } %>
+    </tbody></table></div>
+    <% if (r.dates.stale.total > r.dates.stale.rows.length) { %><p class="text-[11px] text-slate-500 mt-3">Showing <%= r.dates.stale.rows.length %> of <%= fmt(r.dates.stale.total) %> (oldest first).</p><% } %>
+    <% } %>
+  </div>
+</div>
+<% } %>
+
+<% if (tab === 'history') { %>
+<div class="<%= card %>">
+  <h2 class="font-heading font-semibold text-white mb-1">Approved fixes</h2>
+  <p class="text-xs text-slate-500 mb-4">Undo puts back each asset's old value, unless someone has changed that asset since (those are left alone and counted).</p>
+  <% if (!recent.length) { %><div class="text-center py-10 text-sm text-slate-500">No fixes approved yet.</div><% } else { %>
+  <table class="w-full text-sm"><thead class="text-left text-[11px] uppercase tracking-wider text-slate-500 border-b border-white/5"><tr><th class="py-2 pr-3">#</th><th class="py-2 pr-3">Fix</th><th class="py-2 pr-3">Assets</th><th class="py-2 pr-3">By</th><th class="py-2"></th></tr></thead>
+    <tbody class="divide-y divide-white/5">
+      <% for (const x of recent) { %>
+      <tr>
+        <td class="py-2 pr-3 text-slate-500"><%= x.id %></td>
+        <td class="py-2 pr-3 text-white"><%= x.summary %><div class="text-xs text-slate-500"><%= KINDS[x.kind] || x.kind %></div></td>
+        <td class="py-2 pr-3 text-slate-300"><%= fmt(x.n) %></td>
+        <td class="py-2 pr-3 text-xs text-slate-400"><%= x.applied_by || '—' %>, <%= x.applied_at %><% if (x.undone_at) { %><br><span class="text-amber-300">undone by <%= x.undone_by || '—' %>, <%= x.undone_at %></span><% } %></td>
+        <td class="py-2 text-right"><% if (canEdit && !x.undone_at) { %>
+          <form method="POST" action="<%= hams_url('/ai/data-quality/undo/' + x.id) %>" x-data="{ busy: false }" @submit="if (!confirm('Undo fix #<%= x.id %>?')) { $event.preventDefault(); return; } busy = true">
+            <%- csrf_field %><button class="px-3 py-1.5 rounded-xl text-xs bg-white/10 hover:bg-white/15 text-white" :disabled="busy"><span x-text="busy ? 'Undoing…' : 'Undo'">Undo</span></button>
+          </form><% } %></td>
+      </tr>
+      <% } %>
+    </tbody>
+  </table>
+  <% } %>
+</div>
+<% } %>

@@ -44,5 +44,14 @@ try {
   # Judge success by the data, not by those harmless messages.
   $count = & $psql @conn -d $db -tAc "SELECT COUNT(*) FROM assets"
   if ($LASTEXITCODE -ne 0 -or -not $count -or [int]$count -eq 0) { throw "The load did not complete (no assets found). See the messages above." }
-  "Database '$db' restored: $count assets. Next: npm install, then press F5 in VS Code."
+  "Database '$db' restored: $count assets."
+  # Tables added to the code after this copy was made (e.g. hr_email_intake): apply them now.
+  $root = Split-Path $PSScriptRoot -Parent
+  if (Test-Path (Join-Path $root 'node_modules')) {
+    Push-Location $root
+    try { & node bin\hams-cli.js migrate; if ($LASTEXITCODE -ne 0) { throw 'npm run migrate failed - see the messages above.' } } finally { Pop-Location }
+    'Next: press F5 in VS Code.'
+  } else {
+    'Next: npm install, then npm run migrate, then press F5 in VS Code.'
+  }
 } finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }

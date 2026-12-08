@@ -7,12 +7,66 @@ const { authRequired, currentUser } = require('../middleware/auth');
 const { csrfProtect } = require('../middleware/csrf');
 const { perm, mod } = require('../middleware/permission');
 const newJoineeService = require('../services/newJoineeService');
+const hrEmail = require('../services/hrEmailService');
+const { readMsg, MailParseError } = require('../core/mailMessage');
 const authz = require('../services/authorizationService');
 const multer = require('multer');
-const { hamsUrl, sanitizeBody, intOr } = require('../core/helpers');
+const { hamsUrl, sanitizeBody, intOr, HttpError } = require('../core/helpers');
 
 const router = express.Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+// Saved Outlook emails carry their attachments, so they can be larger than a spreadsheet.
+const MSG_MAX_MB = 25;
+const msgUpload = (req, res, next) => multer({ storage: multer.memoryStorage(), limits: { fileSize: MSG_MAX_MB * 1024 * 1024, files: 1 } })
+  .single('file')(req, res, err => next(err && err.code === 'LIMIT_FILE_SIZE'
+    ? new HttpError(`The email file is larger than ${MSG_MAX_MB} MB. Save it without large attachments and try again.`, 413) : err));
+const json = fn => async (req, res, next) => {
+  try { res.json({ ok: true, ...(await fn(req, await currentUser(req))) }); } catch (err) { next(err); }
+};
+
+// ---------------- HR Email Upload: saved Outlook .msg → verify → add joinees ----------------
+// Upload: reads the email, extracts the joinee details and queues them for verification.
+router.post('/new-joinees/hr-email/upload', authRequired, msgUpload, csrfProtect, perm('assets.checkout'), mod('assets'), json(async (req, user) => {
+  if (!req.file) throw new HttpError('Choose the saved Outlook email (.msg) to upload.', 422);
+  if (!/\.msg$/i.test(req.file.originalname || '')) {
+    throw new HttpError('Upload the email saved from Outlook as "Outlook Message Format - Unicode (*.msg)".', 422);
+  }
+  let message;
+  try { message = readMsg(req.file.buffer, req.file.originalname); } catch (err) {
+    if (err instanceof MailParseError) throw new HttpError(err.message, 422);
+    throw err;
+  }
+  return hrEmail.ingestMessage(message, { actor: user });
+}));
+
+router.get('/new-joinees/hr-email/:id', authRequired, perm('assets.checkout'), mod('assets'), json(async req => ({ intake: await hrEmail.getIntake(req.params.id) })));
+
+// Save the verified details: adds the joinees and drafts their allocation (existing workflow).
+router.post('/new-joinees/hr-email/:id/save', authRequired, csrfProtect, perm('assets.checkout'), mod('assets'), async (req, res, next) => {
+  try {
+    const r = await hrEmail.saveIntake(req.params.id, req.body && req.body.rows, await currentUser(req));
+    if (r.errors) return res.status(422).json({ ok: false, errors: r.errors, message: 'Some details need fixing before they can be saved.' });
+    const n = k => r.results.filter(x => x.outcome === k).length;
+    const added = n('created') + n('updated');
+    if (added || n('unchanged')) {
+      req.flash('success', `HR email saved: ${n('created')} joinee(s) added${n('updated') ? `, ${n('updated')} updated` : ''}${n('unchanged') ? `, ${n('unchanged')} already up to date` : ''}.` +
+        (added ? ` Laptop/headset recommendations drafted for ${r.recommended} joinee(s) — review and click Allocate.` : ''));
+    }
+    const warnings = [];
+    const skipped = r.results.filter(x => x.outcome === 'skipped');
+    if (skipped.length) warnings.push(`${skipped.length} not saved — ${skipped.map(s => `${s.name} (${s.employee_id}): ${s.reason}`).join('; ')}.`);
+    if (r.noStock.length) warnings.push(`No available laptops at: ${r.noStock.join(', ')} — those joinees have no laptop recommendation yet.`);
+    if (r.defaultedDesignation) warnings.push(`${r.defaultedDesignation} joinee(s) have a designation without a laptop rule; the standard Engineer laptop was recommended.`);
+    if (warnings.length) req.flash('error', warnings.join(' '));
+    res.json({ ok: true, ...r });
+  } catch (err) { next(err); }
+});
+
+router.post('/new-joinees/hr-email/:id/discard', authRequired, csrfProtect, perm('assets.checkout'), mod('assets'), json(async (req, user) => {
+  const r = await hrEmail.discardIntake(req.params.id, user);
+  req.flash('success', `HR email "${r.subject || '(no subject)'}" discarded — no joinees were added.`);
+  return r;
+}));
 
 // Excel template with the import headers and a "Valid values" sheet.
 router.get('/new-joinees/import/template', authRequired, perm('assets.checkout'), mod('assets'), async (req, res, next) => {
@@ -63,9 +117,15 @@ router.get('/new-joinees', authRequired, perm('assets.view'), mod('assets'), asy
     // SPOC review + approval is still required.
     if (await newJoineeService.needsRecommendations()) await newJoineeService.ensureDrafts();
     const newJoinees = await newJoineeService.listJoinees();
+    const canImport = await authz.can('assets.checkout', await currentUser(req));
     res.renderPage('new-joinees/index', {
       newJoinees,
-      canImport: await authz.can('assets.checkout', await currentUser(req)),
+      canImport,
+      // HR Email Upload: emails awaiting verification + the pickers of the verification form.
+      hrEmails: canImport ? await hrEmail.listIntakes() : [],
+      hrLocations: canImport ? await hrEmail.locationList() : [],
+      designations: Object.entries(newJoineeService.ALLOCATION_RULES).map(([name, r]) => ({ name, label: r.label })),
+      designationAliases: newJoineeService.DESIGNATION_ALIASES,
       // Only the joinees' locations are pickable, so don't ship every in-stock laptop.
       allocationOptions: await newJoineeService.allocationOptions(newJoinees.map(j => j.location_id))
     });
@@ -90,7 +150,8 @@ router.post('/new-joinees/:id/allocate', authRequired, csrfProtect, perm('assets
   try {
     const actor = await currentUser(req);
     try {
-      const r = await newJoineeService.approveAllocation(intOr(req.params.id), actor);
+      // The version the engineer saw: approving a joinee that changed since is refused.
+      const r = await newJoineeService.approveAllocation(intOr(req.params.id), actor, { version: req.body.version });
       req.flash('success', (r.headphones
         ? 'Laptop and headphones allocated'
         : 'Laptop allocated (no headphones available at this location — issue them later)') +

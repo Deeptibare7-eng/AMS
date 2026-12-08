@@ -1,0 +1,91 @@
+<%# Notification bell: new joiners awaiting asset approval (SPOC: own sites only) + reminders. %>
+<div x-data="joineeBell()" x-init="init()" class="relative" @click.outside="open = false" @joinee-review-changed.window="load()">
+  <button type="button" @click="toggle()" class="relative p-2.5 rounded-xl hover:bg-white/5 text-slate-300" :title="count ? count + ' new joiner allocation(s) awaiting approval' : 'Notifications'">
+    <i data-lucide="bell" class="w-5 h-5"></i>
+    <span x-show="badge() > 0" x-cloak class="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center" x-text="badge() > 99 ? '99+' : badge()"></span>
+  </button>
+  <div x-show="open" x-cloak x-transition class="absolute right-0 mt-2 w-[22rem] max-w-[90vw] bg-hams-card border border-white/10 rounded-2xl shadow-xl z-[150] overflow-hidden">
+    <div class="px-4 py-3 border-b border-white/5 flex items-center justify-between">
+      <div><p class="text-sm font-semibold text-white">New joiner approvals</p>
+        <p class="text-[11px] text-slate-500" x-text="all ? 'All locations' : (sites || []).join(', ')"></p></div>
+      <span class="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 text-xs" x-text="count + ' pending'"></span>
+    </div>
+    <div class="max-h-80 overflow-y-auto divide-y divide-white/5">
+      <template x-for="j in items" :key="j.id">
+        <button type="button" @click="review(j.id)" class="w-full text-left px-4 py-3 hover:bg-white/5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm text-white font-medium truncate" x-text="j.name"></span>
+            <span class="text-[10px] px-1.5 py-0.5 rounded-full whitespace-nowrap" :class="dueClass(j.due_in_days)" x-text="dueText(j.due_in_days)"></span>
+          </div>
+          <div class="text-[11px] text-slate-500 truncate" x-text="j.designation + ' · ' + (j.location || '') + ' · joins ' + j.date_of_joining"></div>
+          <div class="text-[11px] truncate" :class="j.laptop && j.laptop_free ? 'text-slate-400' : 'text-amber-400/90'"
+               x-text="j.laptop ? ('Recommended: ' + j.laptop + (j.laptop_free ? '' : ' (no longer available)')) : 'No laptop recommended yet'"></div>
+        </button>
+      </template>
+      <p x-show="loaded && !items.length" class="px-4 py-6 text-center text-sm text-slate-500">No allocations waiting for approval.</p>
+    </div>
+    <template x-if="reminders.length">
+      <div class="border-t border-white/5">
+        <p class="px-4 pt-3 text-[10px] uppercase tracking-wider text-slate-500">Reminders</p>
+        <template x-for="r in reminders.slice(0, 4)" :key="r.id">
+          <div class="px-4 py-2"><p class="text-xs" :class="r.is_read ? 'text-slate-400' : 'text-white'" x-text="r.subject"></p>
+            <p class="text-[11px] text-slate-500 line-clamp-2" x-text="r.message"></p></div>
+        </template>
+      </div>
+    </template>
+  </div>
+
+  <%# One-time reminder after sign-in (Location SPOCs) %>
+  <% if (typeof joineeReminder !== 'undefined' && joineeReminder && joineeReminder.length) { %>
+  <div x-data="{ show: true }" x-show="show" x-cloak class="fixed inset-0 z-[160] flex items-center justify-center px-4">
+    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="show = false"></div>
+    <div class="relative bg-hams-card border border-white/10 rounded-3xl p-6 w-full max-w-lg">
+      <div class="flex items-start gap-3 mb-3">
+        <span class="p-2 rounded-xl bg-amber-500/10 text-amber-300"><i data-lucide="bell-ring" class="w-5 h-5"></i></span>
+        <div><h3 class="font-heading font-semibold text-white">Upcoming new joiners need your approval</h3>
+          <p class="text-xs text-slate-400"><%= joineeReminder.length %> joiner<%= joineeReminder.length > 1 ? 's' : '' %> at your location start within <%= reminderDays %> days (or have already started) and still need their laptop approved.</p></div>
+      </div>
+      <ul class="divide-y divide-white/5 max-h-72 overflow-y-auto">
+        <% for (const j of joineeReminder) { %>
+        <li class="py-2 flex items-center justify-between gap-3">
+          <div><div class="text-sm text-white"><%= j.name %> <span class="text-xs text-slate-500"><%= j.employee_id %></span></div>
+            <div class="text-[11px] text-slate-500"><%= j.designation %> · <%= j.location %> · joins <%= j.date_of_joining %><%= j.due_in_days < 0 ? ' (started)' : j.due_in_days === 0 ? ' (today)' : ' (in ' + j.due_in_days + ' days)' %></div></div>
+          <button type="button" @click="show = false; $dispatch('open-joinee-review', { id: <%= j.id %> })" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium whitespace-nowrap">Review</button>
+        </li>
+        <% } %>
+      </ul>
+      <div class="flex justify-end mt-4"><button type="button" @click="show = false" class="px-4 py-2 rounded-xl bg-white/5 text-sm text-slate-300">Later</button></div>
+    </div>
+  </div>
+  <% } %>
+</div>
+<script>
+function joineeBell() {
+  var BASE = <%- safeJson(hams_url('/joinee-review/api/')) %>;
+  return {
+    open: false, loaded: false, count: 0, items: [], reminders: [], unread: 0, all: false, sites: [],
+    async init() { await this.load(); var s = this; setInterval(function() { s.load(); }, 120000); },
+    async load() {
+      try {
+        var r = await fetch(BASE + 'pending', { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+        if (!r.ok) return;
+        var j = await r.json();
+        this.count = j.count; this.items = j.items; this.reminders = j.reminders || []; this.unread = j.unread_reminders || 0;
+        this.all = j.all; this.sites = j.sites; this.loaded = true;
+      } catch (e) {}
+    },
+    badge() { return this.count; },
+    async toggle() {
+      this.open = !this.open;
+      if (this.open && this.unread) {
+        var csrf = (document.querySelector('meta[name="csrf-token"]') || {}).content;
+        fetch(BASE + 'reminders/read', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ _csrf: csrf }) }).then(() => { this.unread = 0; this.reminders.forEach(function(r) { r.is_read = true; }); }).catch(function() {});
+      }
+    },
+    review(id) { this.open = false; window.dispatchEvent(new CustomEvent('open-joinee-review', { detail: { id: id } })); },
+    dueText(d) { return d < 0 ? 'started ' + (-d) + 'd ago' : d === 0 ? 'joins today' : 'in ' + d + 'd'; },
+    dueClass(d) { return d <= 2 ? 'bg-rose-500/15 text-rose-300' : d <= 7 ? 'bg-amber-500/10 text-amber-300' : 'bg-slate-500/10 text-slate-300'; }
+  };
+}
+</script>

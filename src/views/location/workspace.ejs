@@ -264,7 +264,7 @@
           <td class="px-6 py-2.5">
             <form method="POST" action="<%= hams_url('/location-workspace/checkin') %>" class="flex justify-end items-center gap-2" onsubmit="return confirm(<%= JSON.stringify('Check in ' + o.asset_tag + (o.holder ? ' from ' + o.holder : '') + '?') %>)">
               <%- csrf_field %><input type="hidden" name="site" value="<%= site %>"><input type="hidden" name="asset_id" value="<%= o.id %>">
-              <select name="condition" class="px-2 py-1.5 rounded-lg bg-hams-bg border border-white/10 text-xs"><option value="good">Good</option><option value="repair">Needs repair</option><option value="damaged">Damaged</option></select>
+              <select name="condition" class="px-2 py-1.5 rounded-lg bg-hams-bg border border-white/10 text-xs"><option value="needs_preparation" selected>Return to IT — format first</option><option value="good">Good — ready to re-issue</option><option value="repair">Needs repair</option><option value="damaged">Damaged</option></select>
               <button class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-200">Check in</button>
             </form>
           </td>
@@ -276,34 +276,28 @@
   </div>
 </div>
 
-<% } else if (tab === 'joiners') { const siteLaptops = options.laptops.filter(l => l.site === site); %>
+<% } else if (tab === 'joiners') { %>
 <div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
   <div class="px-6 pt-5 pb-3"><h2 class="font-heading font-semibold text-white">New joiners at <%= site %></h2>
-    <p class="text-xs text-slate-500">The agent drafts the best free laptop for each joiner. Change it if needed, then approve: the laptop is allocated and the joiner is emailed (you're in CC).</p></div>
-  <div class="table-responsive"><table class="w-full min-w-[980px] text-sm">
-    <thead><tr class="text-left text-xs text-slate-500 uppercase border-b border-white/5"><th class="px-6 py-3">Joiner</th><th class="px-6 py-3">Joins</th><th class="px-6 py-3">Drafted laptop</th><th class="px-6 py-3">Change laptop</th><th class="px-6 py-3 text-right"></th></tr></thead>
+    <p class="text-xs text-slate-500">The agent recommends the best free laptop for each joiner. Click <b>Review</b> to check or change any detail (name, email, designation, joining date, office, laptop, headphones) and approve: only what you approve is saved as the final allocation, the laptop is checked out and the joiner is emailed (you're in CC).</p></div>
+  <div class="table-responsive"><table class="w-full min-w-[900px] text-sm">
+    <thead><tr class="text-left text-xs text-slate-500 uppercase border-b border-white/5"><th class="px-6 py-3">Joiner</th><th class="px-6 py-3">Joins</th><th class="px-6 py-3">Recommended / allocated laptop</th><th class="px-6 py-3">Status</th><th class="px-6 py-3 text-right"></th></tr></thead>
     <tbody class="divide-y divide-white/5">
       <% for (const j of joinees) { const done = j.allocation_status === 'allocated'; %>
       <tr>
-        <td class="px-6 py-3"><div class="text-white font-medium"><%= j.name %></div><div class="text-xs text-slate-500"><%= j.employee_id %> · <%= j.designation %> · <%= j.location_name || '' %></div></td>
-        <td class="px-6 py-3 text-slate-400"><%= formatDate(j.date_of_joining) %></td>
+        <td class="px-6 py-3"><div class="text-white font-medium"><%= j.name %></div><div class="text-xs text-slate-500"><%= j.employee_id %> · <%= j.designation %> · <%= j.location_name || '' %></div>
+          <% if (j.edited_by_name && !done) { %><div class="text-[11px] text-blue-300/80">Details edited by <%= j.edited_by_name %></div><% } %></td>
+        <td class="px-6 py-3 text-slate-400"><%- await include('../components/joining-date-cell', { j }) %></td>
         <td class="px-6 py-3"><% if (j.laptop_model) { %><div class="text-slate-200"><%= j.laptop_model %> <span class="text-xs text-slate-500"><%= j.laptop_tag %></span></div>
           <% if (j.laptop && !done) { %><div class="text-[11px] text-<%= gradeColor(j.laptop.grade) %>-400/90"><%= j.laptop.summary %></div><% } %>
+          <% if (!done && !j.laptop_free) { %><div class="text-[11px] text-rose-400">No longer available — pick another laptop</div><% } %>
           <% } else { %><span class="text-amber-400/90 text-xs">No free laptop drafted</span><% } %></td>
-        <td class="px-6 py-3"><% if (!done) { %>
-          <form method="POST" action="<%= hams_url('/location-workspace/joinees/' + j.id + '/laptop') %>" class="flex gap-2">
-            <%- csrf_field %><input type="hidden" name="site" value="<%= site %>">
-            <select name="laptop_asset_id" class="px-2 py-1.5 rounded-lg bg-hams-bg border border-white/10 text-xs max-w-[260px]">
-              <% for (const l of siteLaptops.slice(0, 300)) { %><option value="<%= l.id %>" <%= l.id === j.draft_laptop_asset_id ? 'selected' : '' %>><%= l.model %> — <%= l.tag %> · <%= l.detail %></option><% } %>
-            </select>
-            <button class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-200">Save</button>
-          </form><% } %></td>
-        <td class="px-6 py-3 text-right"><% if (done) { %><span class="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-400 text-xs font-semibold">ALLOCATED</span>
-          <% } else { %>
-          <form method="POST" action="<%= hams_url('/location-workspace/joinees/' + j.id + '/approve') %>" onsubmit="return confirm(<%= JSON.stringify('Allocate the drafted laptop to ' + j.name + ' and email them?') %>)">
-            <%- csrf_field %><input type="hidden" name="site" value="<%= site %>">
-            <button <%= j.draft_laptop_asset_id ? '' : 'disabled' %> class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium disabled:opacity-40">Approve &amp; allocate</button>
-          </form><% } %></td>
+        <td class="px-6 py-3"><% if (done) { %><span class="px-2.5 py-1 rounded-lg bg-emerald-500/10 text-emerald-400 text-xs font-semibold">ALLOCATED</span>
+          <div class="text-[11px] text-slate-500 mt-1"><%= j.allocated_by_name ? 'by ' + j.allocated_by_name + ' · ' : '' %><%= formatDate(j.allocated_at) %></div>
+          <% } else { %><span class="px-2.5 py-1 rounded-lg bg-amber-500/10 text-amber-400 text-xs font-semibold"><%= j.allocation_status === 'approving' ? 'APPROVING…' : 'AWAITING APPROVAL' %></span><% } %></td>
+        <td class="px-6 py-3 text-right">
+          <button type="button" @click="$dispatch('open-joinee-review', { id: <%= j.id %> })" class="px-3 py-1.5 rounded-lg <%= done ? 'bg-white/5 hover:bg-white/10 text-slate-300' : 'bg-emerald-600 hover:bg-emerald-500 text-white' %> text-xs font-medium"><%= done ? 'View' : 'Review & approve' %></button>
+        </td>
       </tr>
       <% } %>
       <% if (!joinees.length) { %><tr><td colspan="5" class="px-6 py-10 text-center text-slate-500">No new joiners at <%= site %>.</td></tr><% } %>

@@ -148,7 +148,8 @@ function make(user) {
 async function gate(filters) {
   const on = await flags.enabledSet();
   const out = { ...filters };
-  if (!on.has('nl')) { for (const k of NL_KEYS) out[k] = Array.isArray(out[k]) ? [] : null; return out; }
+  // A search from the AI Assistant (Phase 4, Claude) carries the question (asked=): its filters stay.
+  if (!on.has('nl') && !out.asked) { for (const k of NL_KEYS) out[k] = Array.isArray(out[k]) ? [] : null; return out; }
   const hasRisk = on.has('lifecycle') || on.has('cost');
   if (out.ai === 'refresh_high' && !hasRisk) out.ai = null;
   if (out.ai === 'unusual' && !on.has('anomaly')) out.ai = null;

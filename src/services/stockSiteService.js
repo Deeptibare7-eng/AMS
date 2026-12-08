@@ -85,13 +85,14 @@ async function ensureStockSiteColumn(db) {
 }
 
 // Processor generation from the free-text Processor column (Core Ultra / Apple M / Core iN-NNNN).
+// Invoices can put the word "Processor" in the middle ("Intel Core Ultra 7 Processor 355").
 function cpuOf(text) {
   const s = String(text || '');
-  let m = s.match(/ultra\s*([579])\s*(\d)(\d{2})/i);
+  let m = s.match(/ultra\s*([579])\s*(?:processor\s*)?(\d)(\d{2})/i);
   if (m) return { gen: 13 + Number(m[2]), label: `Core Ultra ${m[1]} ${m[2]}${m[3]}` }; // series 1 = 14 ... newer than 13th gen
   m = s.match(/\b(M[1-5])(?:\s*(?:pro|max))?\b/) || s.match(/apple\s*(m[1-5])/i);
   if (m) { const n = parseInt(m[1].slice(1), 10); return { gen: n >= 2 ? 13 : 11, label: `Apple ${m[1].toUpperCase()}` }; }
-  m = s.match(/i([3579])[\s-]*(\d{4,5})/i);
+  m = s.match(/i([3579])[\s-]*(?:processor\s*)?(\d{4,5})/i);
   if (m) {
     const n = m[2];
     const gen = n.length === 5 ? +n.slice(0, 2) : n[0] === '1' ? +n.slice(0, 2) : +n[0];
@@ -173,4 +174,19 @@ function assetInsight(asset) {
   return out;
 }
 
-module.exports = { siteOf, siteSql, siteKeySql, siteKeyLabel, siteOptions, SITE_KEY_LABELS, ensureStockSiteColumn, cpuOf, gradeOf, describeLaptop, rankLaptops, assetInsight, GRADES, LAPTOP_COLUMNS };
+// Writing a stock site (AI Invoice Upload): the Machine Name the register most often uses for each
+// site, so a new laptop reads exactly like the others ("TX-ITSTOCK ON 07/12/2026" -> Powai).
+const STOCK_CODES = {
+  Mindspace: 'MS-ITSTOCK ON', Powai: 'TX-ITSTOCK ON', Bangalore: 'BL-ITSTOCK ON', Hyderabad: 'HYBD IT STOCK ON',
+  'Pune EON': 'Pune EON ITSTOCK ON', 'Pune Qubix': 'Pune QBX ITSTOCK ON', Chennai: 'Chennai IT Stock ON', Gurugram: 'Gurugram IT Stock ON',
+  Noida: 'Noida IT Stock ON', USA: 'US-ITSTOCK ON',
+  'Wilco Hyderabad': 'Hyderabad wilco IT stock', 'Wilco Chennai': 'Chennai wilco IT stock', 'Wilco USA': 'US wilco IT stock'
+};
+// site + YYYY-MM-DD -> "TX-ITSTOCK ON 07/12/2026" (day first, as in the register); null for an unknown site.
+function machineNameFor(site, isoDate) {
+  const code = STOCK_CODES[site];
+  const m = String(isoDate || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return code && m ? `${code} ${m[3]}/${m[2]}/${m[1]}` : null;
+}
+
+module.exports = { siteOf, siteSql, siteKeySql, siteKeyLabel, siteOptions, SITE_KEY_LABELS, ensureStockSiteColumn, cpuOf, gradeOf, describeLaptop, rankLaptops, assetInsight, GRADES, LAPTOP_COLUMNS, STOCK_CODES, machineNameFor };

@@ -1,11 +1,12 @@
-IT-HAMS - project copy with data (14 Oct 2026)
-==============================================
+IT-HAMS - project copy with data (8 Dec 2026)
+=============================================
 
 Contents
   - The application code and documents.
-  - database-dump/it_hams_v3.sql : the full database (all tables and rows) as of 14 Oct 2026:
-    26,736 Computing assets from "All PGS-25.9.26 (1).xlsx", 7,194 employees (by CTID),
-    25 locations, 461 purchase orders, settings and the admin account.
+  - database-dump/it_hams_v3.sql : the full database (all tables and rows). It is NOT in the
+    GitHub repository, because it holds employee data: get it from the project owner and put it
+    in a database-dump folder before step 2. The latest copy is from 8 Dec 2026 (26,740 assets,
+    7,197 user accounts, all migrations applied; plain SQL from pg_dump 16).
   - Not included: node_modules (run "npm install") and .env (contains passwords; create it from .env.example).
 
 Requirements

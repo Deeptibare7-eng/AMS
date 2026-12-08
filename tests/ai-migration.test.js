@@ -44,7 +44,11 @@ test('ai.sql migrates, rolls back cleanly and migrates again', { timeout: 180000
   cli('seed');
   await c.connect();
   const state = async () => {
-    const tables = (await c.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'ai\\_%' ORDER BY 1`)).rows.map(r => r.table_name);
+    // ai_doc_extractions belongs to ai_automation.sql (AI Invoice Upload), ai_usage_log to
+    // ai_invoice_details.sql (the AI gateway) and ai_insights / ai_data_fixes to ai_insights.sql
+    // (AI Phase 4), not to the ai.sql family.
+    const tables = (await c.query(`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE 'ai\\_%'
+      AND table_name NOT IN ('ai_doc_extractions', 'ai_usage_log', 'ai_insights', 'ai_data_fixes') ORDER BY 1`)).rows.map(r => r.table_name);
     const one = async sql => Number((await c.query(sql)).rows[0].n);
     return {
       tables,
@@ -54,6 +58,7 @@ test('ai.sql migrates, rolls back cleanly and migrates again', { timeout: 180000
       migration: await one(`SELECT COUNT(*) AS n FROM migrations WHERE migration = 'ai.sql'`),
       otherTables: await one(`SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name NOT LIKE 'ai\\_%'`),
       otherPerms: await one(`SELECT COUNT(*) AS n FROM permissions WHERE module <> 'ai'`),
+      automation: await one(`SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'ai_doc_extractions'`),
       assets: await one('SELECT COUNT(*) AS n FROM assets')
     };
   };
@@ -95,6 +100,7 @@ test('ai.sql migrates, rolls back cleanly and migrates again', { timeout: 180000
   assert.equal(Number((await c.query(`SELECT COUNT(*) AS n FROM settings WHERE group_key = 'ai'`)).rows[0].n), 0);
   assert.equal(down.otherTables, up.otherTables, 'no other table touched');
   assert.equal(down.otherPerms, up.otherPerms);
+  assert.equal(down.automation, 1, 'AI automation (ai_automation.sql) is not part of ai.sql');
   assert.equal(down.assets, up.assets);
   assert.match(cli('migrate:rollback', 'ai.sql'), /not applied/);
 

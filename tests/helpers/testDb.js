@@ -1,6 +1,6 @@
 // Shared setup for tests that need PostgreSQL. Require this BEFORE any src/ module: it points the
 // app at the test database (TEST_DB_NAME, default it_hams_test; must end in "_test"), never the
-// real one. Create that database with:  npm run test:db
+// real one. Create that database with:  node tools/setup-test-db.js
 const name = process.env.TEST_DB_NAME || 'it_hams_test';
 if (!/^[a-z0-9_]+_test$/.test(name)) throw new Error(`TEST_DB_NAME must end in "_test" (got "${name}")`);
 process.env.DB_NAME = name;
@@ -14,10 +14,11 @@ async function unavailable() {
   let why = null;
   let row = null;
   try {
-    row = await db.get(`SELECT current_database() AS db, to_regclass('public.migrations') IS NOT NULL AND to_regclass('public.ai_models') IS NOT NULL AS ok`);
-    if (!row || !row.ok) why = `${name} has no schema or is out of date (run: npm run test:db -- --reset)`;
+    row = await db.get(`SELECT current_database() AS db, to_regclass('public.migrations') IS NOT NULL AND to_regclass('public.asset_conditions') IS NOT NULL
+      AND to_regclass('public.ai_models') IS NOT NULL AS ok`);
+    if (!row || !row.ok) why = `${name} has no schema or is out of date (run: node tools/setup-test-db.js --reset)`;
   } catch (err) {
-    why = `${name} is not reachable (${err.message}); run: npm run test:db`;
+    why = `${name} is not reachable (${err.message}); run: node tools/setup-test-db.js`;
   }
   // Last line of defence: if a src/ module was required before this helper, the pool points at
   // the .env database. Fail loudly rather than write test data there.

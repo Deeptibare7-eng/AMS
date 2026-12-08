@@ -194,20 +194,103 @@ async function enableSignIn(spocId, data, actor) {
   return addSpoc({ name: row.name, email: data.email, password: data.password, sites }, actor);
 }
 
-// Corrects a SPOC's name or phone (the name shown for them; an account's own name is not changed).
+// Admin edit of an existing SPOC entry - every detail, not only name and phone:
+//   name, phone, site (move to another office), work email, employee ID, sign-in status.
+// Email on a contact gives them sign-in (existing account linked, or a new one created).
+// Email on an account: an email of another existing person makes that person the SPOC for this
+// site (replacing the current one); otherwise the account's sign-in email is changed. An empty
+// email takes sign-in away and keeps the person listed as a contact.
+// Only dedicated SPOC (or employee) accounts have their own name / email / ID / status changed
+// here; accounts with a wider role (IT admin ...) are managed in the Enterprise Directory.
+const OWN_ACCOUNT_ROLES = new Set([SPOC_ROLE, 'employee']);
+
 async function editSpoc(spocId, data, actor) {
-  const row = await db.get('SELECT id, site, user_id, name FROM site_spocs WHERE id = $1', [parseInt(spocId, 10)]);
+  const row = await db.get(
+    `SELECT s.id, s.site, s.user_id, s.phone, COALESCE(s.name, u.name) AS name, u.email, u.employee_id, u.status, u.role, u.name AS account_name
+       FROM site_spocs s LEFT JOIN users u ON u.id = s.user_id WHERE s.id = $1`, [parseInt(spocId, 10)]);
   if (!row) throw new HttpError('SPOC not found.', 404);
-  const name = String(data.name || '').trim().slice(0, 255) || row.name;
+  const has = k => Object.prototype.hasOwnProperty.call(data, k);
+  const name = has('name') ? String(data.name || '').replace(/\s+/g, ' ').trim().slice(0, 255) : row.name;
   if (!name) throw new HttpError('Enter the SPOC\'s name.', 422);
-  const phone = String(data.phone || '').trim().slice(0, 50) || null;
-  if (!row.user_id && name.toLowerCase() !== String(row.name).toLowerCase()
-    && await db.get('SELECT 1 AS x FROM site_spocs WHERE site = $1 AND user_id IS NULL AND LOWER(name) = LOWER($2)', [row.site, name])) {
-    throw new HttpError(`${name} is already listed for ${row.site}.`, 422);
+  const phone = has('phone') ? (String(data.phone || '').trim().slice(0, 50) || null) : row.phone;
+  const site = has('site') && String(data.site || '').trim() ? String(data.site).trim() : row.site;
+  if (site !== row.site && !(await allSites()).includes(site)) throw new HttpError(`Unknown site: ${site}`, 422);
+  const email = has('email') ? String(data.email || '').trim().toLowerCase() : String(row.email || '').toLowerCase();
+  if (email && !EMAIL_RE.test(email)) throw new HttpError('That email doesn\'t look right.', 422);
+  const employeeId = has('employee_id') ? String(data.employee_id || '').trim().slice(0, 50) : (row.employee_id || '');
+  const status = has('status') && ['active', 'suspended'].includes(data.status) ? data.status : row.status;
+  const ownAccount = row.user_id && OWN_ACCOUNT_ROLES.has(row.role);
+  const changes = [];
+
+  // A contact getting an email = giving them sign-in (re-uses the Add SPOC rules for this site).
+  if (!row.user_id && email) {
+    await db.run('UPDATE site_spocs SET name = $1, phone = $2, site = $3 WHERE id = $4', [name, phone, site, row.id]).catch(err => {
+      if (err.code === '23505') throw new HttpError(`${name} is already listed for ${site}.`, 422);
+      throw err;
+    });
+    const r = await addSpoc({ name, email, phone, password: data.password, sites: [site] }, actor);
+    await audit.log(actor ? actor.id : null, 'SPOC_UPDATED', `SPOC ${name} (${site}) given sign-in with ${email}.`);
+    return { name, site, email, password: r.password, created: r.created };
   }
-  await db.run('UPDATE site_spocs SET name = $1, phone = $2 WHERE id = $3', [name, phone, row.id]);
-  await audit.log(actor ? actor.id : null, 'SPOC_UPDATED', `SPOC details for ${name} (${row.site}) updated.`);
-  return { name, site: row.site };
+
+  const result = await db.tx(async t => {
+    let userId = row.user_id;
+    if (row.user_id && !email) {
+      // Sign-in removed: keep the person as a contact for the site.
+      userId = null; changes.push('sign-in removed (kept as contact)');
+    } else if (row.user_id && email !== String(row.email || '').toLowerCase()) {
+      const other = await t.get('SELECT id, name, role FROM users WHERE LOWER(email) = $1 AND deleted_at IS NULL AND id <> $2', [email, row.user_id]);
+      if (other) {
+        // Another existing person becomes the SPOC for this site.
+        userId = other.id;
+        if (other.role === 'employee') await syncRole(t, other.id, SPOC_ROLE);
+        changes.push(`SPOC changed to ${other.name} (${email})`);
+      } else {
+        if (!ownAccount) throw new HttpError(`${row.account_name}'s account has the ${row.role} role; change its email in the Enterprise Directory, or enter the email of the person who should be SPOC instead.`, 422);
+        await t.run('UPDATE users SET email = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [email, row.user_id]);
+        changes.push(`sign-in email ${row.email} → ${email}`);
+      }
+    }
+    // The account's own details (same person kept).
+    if (userId && userId === row.user_id && ownAccount) {
+      if (employeeId !== (row.employee_id || '')) {
+        if (employeeId && await t.get('SELECT 1 AS x FROM users WHERE LOWER(employee_id) = LOWER($1) AND id <> $2', [employeeId, userId])) {
+          throw new HttpError(`Employee ID ${employeeId} already belongs to another user.`, 422);
+        }
+        await t.run('UPDATE users SET employee_id = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [employeeId || null, userId]);
+        changes.push('employee ID');
+      }
+      if (status !== row.status) {
+        await t.run('UPDATE users SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [status, userId]);
+        changes.push(status === 'suspended' ? 'sign-in suspended' : 'sign-in re-activated');
+      }
+      if (row.role === SPOC_ROLE && name !== row.account_name) {
+        await t.run('UPDATE users SET name = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [name, userId]);
+      }
+    }
+    if (name !== row.name) changes.push(`name ${row.name} → ${name}`);
+    if ((phone || '') !== (row.phone || '')) changes.push('contact number');
+    if (site !== row.site) changes.push(`site ${row.site} → ${site}`);
+
+    // Same person already listed at the target site: fold this entry into that one.
+    const dup = userId
+      ? await t.get('SELECT id FROM site_spocs WHERE site = $1 AND user_id = $2 AND id <> $3', [site, userId, row.id])
+      : await t.get('SELECT id FROM site_spocs WHERE site = $1 AND user_id IS NULL AND LOWER(name) = LOWER($2) AND id <> $3', [site, name, row.id]);
+    if (dup) {
+      await t.run('UPDATE site_spocs SET phone = COALESCE($1, phone), name = $2 WHERE id = $3', [phone, name, dup.id]);
+      await t.run('DELETE FROM site_spocs WHERE id = $1', [row.id]);
+    } else {
+      await t.run('UPDATE site_spocs SET user_id = $1, name = $2, phone = $3, site = $4 WHERE id = $5', [userId, name, phone, site, row.id]);
+    }
+    // A Location SPOC account left without any site goes back to Employee.
+    if (row.user_id && userId !== row.user_id && row.role === SPOC_ROLE) {
+      const left = await t.get('SELECT COUNT(*)::int AS n FROM site_spocs WHERE user_id = $1', [row.user_id]);
+      if (!left.n) await syncRole(t, row.user_id, 'employee');
+    }
+    return { name, site };
+  });
+  await audit.log(actor ? actor.id : null, 'SPOC_UPDATED', `SPOC ${row.name} (${row.site}) updated: ${changes.join(', ') || 'no changes'}.`);
+  return { ...result, changes };
 }
 
 // Removes a SPOC from a site. A Location SPOC with no sites left goes back to Employee.
@@ -251,10 +334,14 @@ async function stockLaptops(site) {
   return rows.map(r => ({ ...r, model: r.model_number || 'Unknown model', info: stock.describeLaptop(r) }));
 }
 
-// Laptops held for joiners' not-yet-approved drafts (not free to allocate).
+// Laptops held for joiners' not-yet-approved drafts, and faulty / under-repair / repaired / scrapped
+// ones (Faulty & Repairs; those can still be assigned from the asset page, after a warning): not free
+// to allocate here.
 async function draftedIds() {
-  return new Set((await db.query(
-    `SELECT draft_laptop_asset_id AS id FROM new_joinees WHERE allocation_status = 'draft' AND draft_laptop_asset_id IS NOT NULL`)).map(r => r.id));
+  const [drafts, held] = await Promise.all([db.query(
+    `SELECT draft_laptop_asset_id AS id FROM new_joinees WHERE allocation_status = 'draft' AND draft_laptop_asset_id IS NOT NULL`),
+  require('./repairs/repo').heldIds()]);
+  return new Set([...drafts.map(r => r.id), ...held]);
 }
 
 // Stock by model: counts per grade, CPU / RAM / warranty range, best units first.

@@ -87,8 +87,16 @@ app.use('/', require('./routes/licenseAllocation'));
 app.use('/', require('./routes/newJoinees'));
 app.use('/', require('./routes/pickers'));
 app.use('/', require('./routes/importData'));
-app.use('/', require('./routes/locationSpoc'));
 app.use('/', require('./routes/ai'));
+app.use('/', require('./routes/aiAutomation'));
+app.use('/', require('./routes/aiInsights'));
+app.use('/', require('./routes/aiSettings'));
+app.use('/', require('./routes/aiJoinees'));
+app.use('/', require('./routes/assetPlanning'));
+app.use('/', require('./routes/joineeReview'));
+app.use('/', require('./routes/locationSpoc'));
+app.use('/', require('./routes/repairJobs'));
+app.use('/', require('./routes/repairs'));
 
 // 404
 app.use((req, res, next) => next(new HttpError('Route not found', 404)));

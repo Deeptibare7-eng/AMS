@@ -3,8 +3,29 @@
   <div class="flex-1 min-w-0 space-y-6">
     <div>
       <h1 class="font-heading text-2xl font-bold text-white mb-1">AI</h1>
-      <p class="text-sm text-slate-500">In-house AI that runs on this server, with no external AI service or API key. It only recommends: every change waits for a person in AI Approvals.</p>
+      <p class="text-sm text-slate-500">The connection to Claude, a switch for each AI feature, the thresholds they use and a log of every AI call. The in-house models, which run on this server with no API key, are under Advanced. AI only suggests: nothing reaches the inventory until a person checks and saves or approves it. Only administrators can open this page.</p>
     </div>
+
+    <%- await include('../automation/_claude_card', { c: claude, p: panel }) %>
+
+    <%- await include('_ai_controls', { p: panel }) %>
+
+    <% const capOn = k => (capabilities || []).some(c => c.key === k && c.switch); const capsOn = (capabilities || []).filter(c => c.switch).length; %>
+    <details id="ai-advanced" class="group bg-white/[0.015] border border-white/5 rounded-3xl">
+      <summary class="cursor-pointer list-none [&::-webkit-details-marker]:hidden px-6 py-5 flex flex-wrap items-center justify-between gap-3 rounded-3xl hover:bg-white/[0.02]">
+        <span class="flex items-start gap-3 min-w-0">
+          <span class="w-10 h-10 shrink-0 rounded-xl bg-slate-500/10 text-slate-300 flex items-center justify-center"><i data-lucide="cpu" class="w-5 h-5"></i></span>
+          <span class="min-w-0">
+            <span class="block font-semibold text-white">Advanced (in-house models)</span>
+            <span class="block text-xs text-slate-500">Models that run on this server without an API key: smart search, intake suggestions, risk scores, unusual assets, cost forecast, agents. Their master switch, capabilities, jobs and approvals are here.</span>
+          </span>
+        </span>
+        <span class="flex items-center gap-2 text-xs text-slate-400">
+          <% if (installed) { %><%= capsOn %> of <%= capabilities.length %> on · master switch <%= master ? 'on' : 'off' %><% } else { %>not installed<% } %>
+          <i data-lucide="chevron-down" class="w-4 h-4 transition-transform group-open:rotate-180"></i>
+        </span>
+      </summary>
+      <div class="px-4 pb-4 space-y-6">
 
     <% if (!installed) { %>
     <div class="bg-hams-card border border-amber-500/20 rounded-3xl p-6">
@@ -26,7 +47,7 @@
             <span class="font-semibold text-white">AI master switch</span>
             <span class="px-2.5 py-1 rounded-lg text-xs font-semibold <%= master ? 'bg-emerald-500/10 text-emerald-400' : 'bg-slate-500/10 text-slate-500' %>"><%= master ? 'On' : 'Off' %></span>
           </div>
-          <p class="text-xs text-slate-500">Off: no AI feature runs and the AI Approvals page is hidden. On: only the capabilities switched on below run.</p>
+          <p class="text-xs text-slate-500">For the in-house models only. Off: none of them runs and the AI Approvals page is hidden. On: only the capabilities switched on below run. The Claude features above have their own switches.</p>
         </div>
       </div>
       <form method="POST" action="<%= hams_url('/settings/ai/master') %>">
@@ -73,6 +94,7 @@
       <p class="text-xs text-slate-500 mt-3">Each capability switches on and off on its own; with the master switch off, none of them runs.</p>
     </div>
 
+    <% if (capOn('snapshots') || Number(snapshot && snapshot.rows) > 0) { %>
     <div class="bg-hams-card border border-white/5 rounded-3xl p-6">
       <div class="flex flex-wrap items-start justify-between gap-4 mb-5">
         <div>
@@ -109,6 +131,7 @@
       </div>
       <% } %>
     </div>
+    <% } %>
 
     <div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
       <div class="px-6 pt-6 pb-4">
@@ -149,7 +172,7 @@
     </a>
     <% } %>
 
-    <% if (agents.length) { const agentsOn = capabilities.some(c => c.key === 'agents' && c.effective); %>
+    <% if (agents.length && capOn('agents')) { const agentsOn = capabilities.some(c => c.key === 'agents' && c.effective); %>
     <div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
       <div class="px-6 pt-6 pb-4 flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -206,6 +229,7 @@
     const DS = { stable: 'emerald', moderate: 'amber', significant: 'rose' };
     const driftOf = name => (drift || []).find(d => d.model_name === name);
     %>
+    <% if (modelsOverview.some(m => (m.versions || []).length)) { %>
     <div id="models" class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
       <div class="px-6 pt-6 pb-4">
         <h2 class="font-heading font-semibold text-white mb-1">Models</h2>
@@ -265,8 +289,9 @@
       </div>
       <% } else { %><p class="px-6 pb-6 text-sm text-slate-500">No models trained yet.</p><% } %>
     </div>
+    <% } %>
 
-    <% if (driftInstalled) { %>
+    <% if (driftInstalled && drift.length) { %>
     <div id="drift" class="bg-hams-card border border-white/5 rounded-3xl p-6">
       <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
         <div>
@@ -289,7 +314,7 @@
     </div>
     <% } %>
 
-    <% if (feedback) { const pct = x => (x === null || x === undefined ? '—' : Math.round(x * 100) + '%'); %>
+    <% if (feedback && Number(feedback.total) > 0) { const pct = x => (x === null || x === undefined ? '—' : Math.round(x * 100) + '%'); %>
     <div id="feedback" class="bg-hams-card border border-white/5 rounded-3xl p-6">
       <h2 class="font-heading font-semibold text-white mb-1">Feedback</h2>
       <p class="text-xs text-slate-500 mb-4">Every decision people make is kept as a training label (<%= Number(feedback.total).toLocaleString('en-IN') %> so far). Rejected recommendations are not proposed again while they are the same<%= feedback.suppressed ? ` (${feedback.suppressed} held back since the last restart)` : '' %>; accepted category fixes become training data for the next intake model; taught questions retrain the question classifier; the agents' weights follow their record.</p>
@@ -369,5 +394,21 @@
     </a>
     <% } %>
     <% } %>
+      </div>
+    </details>
   </div>
 </div>
+<script>
+// The Advanced section opens for a link to one of its parts (#models, #drift…) and after a button in it was used.
+(function () {
+  var d = document.getElementById('ai-advanced');
+  if (!d) return;
+  try { if (sessionStorage.getItem('hams-ai-advanced') === '1') { d.open = true; sessionStorage.removeItem('hams-ai-advanced'); } } catch (e) {}
+  if (['#ai-advanced', '#models', '#drift', '#feedback', '#questions'].indexOf(location.hash) >= 0) {
+    d.open = true;
+    var t = document.querySelector(location.hash);
+    if (t) setTimeout(function () { t.scrollIntoView(); }, 0);
+  }
+  d.addEventListener('submit', function () { try { sessionStorage.setItem('hams-ai-advanced', '1'); } catch (e) {} });
+})();
+</script>

@@ -1,0 +1,204 @@
+<%
+  const card = 'bg-hams-card border border-white/5 rounded-3xl p-6';
+  const fmt = n => Number(n || 0).toLocaleString('en-IN');
+  const money = n => (n == null ? '—' : '₹' + Math.round(n).toLocaleString('en-IN'));
+  const yrs = m => { const a = Math.abs(m); return a >= 12 ? (Math.round(a / 12 * 10) / 10) + ' yr' : Math.round(a) + ' mo'; };
+  const iso = dt => dt.toISOString().slice(0, 10);
+  const until = new Date(); until.setDate(until.getDate() + d.days);
+  const hwWarranty = '/assets?warranty_from=' + iso(new Date()) + '&warranty_to=' + iso(until) + '&active=1';
+  const f = d.forecast, t = f.totals;
+  const horizons = [[3, t.m3, t.cost3], [6, t.m6, t.cost6], [12, t.m12, t.cost12]];
+%>
+<div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+  <div class="min-w-0">
+    <h1 class="font-heading text-2xl md:text-3xl font-bold text-white flex items-center gap-3"><i data-lucide="bell-ring" class="w-7 h-7 text-amber-400"></i>Warranty &amp; Lifecycle Alerts</h1>
+    <p class="text-sm text-slate-500 mt-1 max-w-3xl">Warranties ending soon, assets past their replacement age, and how many replacements are due in the next 3, 6 and 12 months. Ages use the same rules as Asset Aging (purchase date, condition, expected life). Only the assets you can see are counted.</p>
+  </div>
+  <div class="flex flex-wrap items-center gap-2 text-xs">
+    <span class="text-slate-500">Warranty window:</span>
+    <% for (const w of WINDOWS) { %>
+    <a href="<%= hams_url('/ai/alerts' + (w === d.defaultDays ? '' : '?days=' + w)) %>" class="px-2.5 py-1 rounded-lg border <%= w === d.days ? 'border-amber-500/40 bg-amber-500/15 text-white' : 'border-white/10 text-slate-400 hover:text-white' %>"><%= w %> days<%= w === d.defaultDays ? ' (default)' : '' %></a>
+    <% } %>
+  </div>
+</div>
+
+<div class="grid grid-cols-2 lg:grid-cols-6 gap-4 mb-6">
+  <a href="<%= hams_url(hwWarranty) %>" class="rounded-3xl p-5 border bg-hams-card border-white/5 hover:border-amber-500/30">
+    <div class="text-xs text-amber-300 font-medium">Warranty ends in <%= d.days %> days</div>
+    <div class="text-2xl font-bold text-white mt-1"><%= fmt(d.warranty.soon) %></div>
+    <div class="text-[11px] text-slate-500 mt-1"><%= fmt(d.warranty.soon_assigned) %> with someone</div>
+  </a>
+  <div class="rounded-3xl p-5 border bg-hams-card border-white/5">
+    <div class="text-xs text-slate-300 font-medium">Warranty ended</div>
+    <div class="text-2xl font-bold text-white mt-1"><%= fmt(d.warranty.lapsed) %></div>
+    <div class="text-[11px] text-slate-500 mt-1">in the last 30 days</div>
+  </div>
+  <a href="<%= hams_url('/ai/aging?sort=remaining') %>" class="rounded-3xl p-5 border bg-hams-card border-white/5 hover:border-rose-500/30">
+    <div class="text-xs text-rose-300 font-medium">Past replacement age</div>
+    <div class="text-2xl font-bold text-white mt-1"><%= fmt(d.past.total) %></div>
+    <div class="text-[11px] text-slate-500 mt-1"><%= fmt(d.past.in_use) %> still in use</div>
+  </a>
+  <% for (const [h, n, cost] of horizons) { %>
+  <div class="rounded-3xl p-5 border bg-hams-card border-white/5">
+    <div class="text-xs text-violet-300 font-medium">Needed in <%= h %> months</div>
+    <div class="text-2xl font-bold text-white mt-1"><%= fmt(t.due_now + n) %></div>
+    <div class="text-[11px] text-slate-500 mt-1"><%= fmt(t.due_now) %> due now + <%= fmt(n) %> more · about <%= money(cost) %></div>
+  </div>
+  <% } %>
+</div>
+
+<div class="<%= card %> mb-6" x-data="alertPlan()">
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div>
+      <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="sparkles" class="w-5 h-5 text-violet-400"></i>Replacement plan</h2>
+      <p class="text-xs text-slate-500 mt-1">Claude reads the figures on this page and suggests what to do first. Shown here only: nothing is saved or sent.</p>
+    </div>
+    <% if (ai.ready) { %>
+    <button type="button" @click="run()" :disabled="busy" class="px-4 py-2 rounded-xl text-sm font-medium bg-violet-600 hover:bg-violet-500 text-white inline-flex items-center gap-2 disabled:opacity-60">
+      <i data-lucide="sparkles" class="w-4 h-4" x-show="!busy"></i>
+      <svg x-show="busy" x-cloak class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" class="opacity-25"></circle><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3"></path></svg>
+      <span x-text="busy ? 'Writing…' : (lines.length ? 'Write again' : 'Plan with AI')">Plan with AI</span>
+    </button>
+    <% } else { %>
+    <span class="px-3 py-1.5 rounded-xl text-xs border bg-amber-500/10 text-amber-300 border-amber-500/25"><%= ai.configured ? 'AI switched off' : 'Claude not set up' %></span>
+    <% } %>
+  </div>
+  <% if (!ai.ready) { %><p class="text-xs text-amber-300/80 mt-3"><%= ai.reason %> The figures and lists below don't need AI.</p><% } %>
+  <div x-show="error" x-cloak class="mt-3 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-200 px-4 py-3 text-sm" x-text="error"></div>
+  <ul x-show="lines.length" x-cloak class="mt-4 space-y-1.5 text-sm text-slate-200 list-disc pl-5">
+    <template x-for="(l, i) in lines" :key="i"><li x-text="l"></li></template>
+  </ul>
+  <p x-show="model" x-cloak class="text-[11px] text-slate-500 mt-2" x-text="'Written by ' + model + ' from the figures above. Check before acting.'"></p>
+</div>
+
+<div class="<%= card %> mb-6">
+  <h2 class="font-heading font-semibold text-white mb-1">Replacement forecast by category</h2>
+  <p class="text-xs text-slate-500 mb-4">Counts are cumulative: “6 months” includes the first 3. The rough cost is the median price paid for that category in the last 3 years × (due now + due in the period).</p>
+  <% if (!f.rows.length) { %>
+  <div class="text-center py-8 text-sm text-slate-500">No replacements due in the next 12 months.</div>
+  <% } else { %>
+  <div class="overflow-x-auto">
+    <table class="w-full text-sm min-w-[720px]">
+      <thead class="text-left text-[11px] uppercase tracking-wider text-slate-500 border-b border-white/5">
+        <tr><th class="py-2 pr-4">Category</th><th class="py-2 pr-4 text-right">Fleet</th><th class="py-2 pr-4 text-right">Due now</th><th class="py-2 pr-4 text-right">+3 mo</th><th class="py-2 pr-4 text-right">+6 mo</th><th class="py-2 pr-4 text-right">+12 mo</th><th class="py-2 pr-4 text-right">Median price</th><th class="py-2 text-right">Rough cost, 12 mo</th></tr>
+      </thead>
+      <tbody class="divide-y divide-white/5">
+        <% for (const r of f.rows) { %>
+        <tr>
+          <td class="py-2 pr-4 text-white"><a href="<%= hams_url('/ai/aging?category=' + encodeURIComponent(r.category) + '&sort=remaining') %>" class="hover:text-blue-400"><%= r.category %></a></td>
+          <td class="py-2 pr-4 text-right text-slate-400"><%= fmt(r.fleet) %></td>
+          <td class="py-2 pr-4 text-right <%= r.due_now ? 'text-rose-300' : 'text-slate-500' %>"><%= fmt(r.due_now) %></td>
+          <td class="py-2 pr-4 text-right text-slate-200"><%= fmt(r.m3) %></td>
+          <td class="py-2 pr-4 text-right text-slate-200"><%= fmt(r.m6) %></td>
+          <td class="py-2 pr-4 text-right text-slate-200"><%= fmt(r.m12) %></td>
+          <td class="py-2 pr-4 text-right text-slate-400"><%= money(r.price) %></td>
+          <td class="py-2 text-right text-slate-200"><%= money(r.cost.m12) %></td>
+        </tr>
+        <% } %>
+      </tbody>
+      <tfoot class="border-t border-white/10 text-slate-200 font-medium">
+        <tr><td class="py-2 pr-4">Total</td><td></td><td class="py-2 pr-4 text-right"><%= fmt(t.due_now) %></td><td class="py-2 pr-4 text-right"><%= fmt(t.m3) %></td><td class="py-2 pr-4 text-right"><%= fmt(t.m6) %></td><td class="py-2 pr-4 text-right"><%= fmt(t.m12) %></td><td></td><td class="py-2 text-right"><%= money(t.cost12) %></td></tr>
+      </tfoot>
+    </table>
+  </div>
+  <% if (t.unpriced.length) { %><p class="text-[11px] text-slate-500 mt-3">No recent prices for <%= t.unpriced.join(', ') %>: not in the cost.</p><% } %>
+  <% } %>
+</div>
+
+<div class="grid lg:grid-cols-2 gap-6 mb-6">
+  <div class="<%= card %>">
+    <div class="flex items-center justify-between gap-3 mb-3">
+      <h2 class="font-heading font-semibold text-white">Warranty ends in the next <%= d.days %> days</h2>
+      <% if (d.warranty.soon) { %><a href="<%= hams_url(hwWarranty) %>" class="text-xs text-blue-400 hover:text-blue-300 whitespace-nowrap">All <%= fmt(d.warranty.soon) %> in Hardware →</a><% } %>
+    </div>
+    <% if (!d.warranty.rows.length) { %>
+    <div class="text-center py-8 text-sm text-slate-500">No warranties end in the next <%= d.days %> days.</div>
+    <% } else { %>
+    <div class="overflow-x-auto max-h-[28rem] overflow-y-auto">
+      <table class="w-full text-sm">
+        <thead class="text-left text-[11px] uppercase tracking-wider text-slate-500 border-b border-white/5"><tr><th class="py-2 pr-3">Asset</th><th class="py-2 pr-3">With</th><th class="py-2 pr-3">Ends</th><th class="py-2 text-right">Days</th></tr></thead>
+        <tbody class="divide-y divide-white/5">
+          <% for (const r of d.warranty.rows) { %>
+          <tr>
+            <td class="py-2 pr-3"><a href="<%= hams_url('/assets/' + r.id) %>" class="text-blue-400 hover:text-blue-300"><%= r.asset_tag %></a><div class="text-xs text-slate-500"><%= [r.category, r.model_number || r.name].filter(Boolean).join(' · ') %></div></td>
+            <td class="py-2 pr-3 text-slate-300"><%= r.assigned_name || (r.location_name ? 'Stock · ' + r.location_name : 'Stock') %></td>
+            <td class="py-2 pr-3 text-slate-400 whitespace-nowrap"><%= r.warranty_expiry %></td>
+            <td class="py-2 text-right <%= r.days_left <= 7 ? 'text-rose-300' : 'text-slate-200' %>"><%= r.days_left %></td>
+          </tr>
+          <% } %>
+        </tbody>
+      </table>
+    </div>
+    <% } %>
+  </div>
+
+  <div class="<%= card %>">
+    <div class="flex items-center justify-between gap-3 mb-3">
+      <h2 class="font-heading font-semibold text-white">Furthest past replacement age</h2>
+      <% if (d.past.total) { %><a href="<%= hams_url('/ai/aging?sort=remaining') %>" class="text-xs text-blue-400 hover:text-blue-300 whitespace-nowrap">All <%= fmt(d.past.total) %> on Asset Aging →</a><% } %>
+    </div>
+    <% if (!d.past.rows.length) { %>
+    <div class="text-center py-8 text-sm text-slate-500">No assets are past their replacement age.</div>
+    <% } else { %>
+    <div class="overflow-x-auto max-h-[28rem] overflow-y-auto">
+      <table class="w-full text-sm">
+        <thead class="text-left text-[11px] uppercase tracking-wider text-slate-500 border-b border-white/5"><tr><th class="py-2 pr-3">Asset</th><th class="py-2 pr-3">Why</th><th class="py-2 text-right">Past by</th></tr></thead>
+        <tbody class="divide-y divide-white/5">
+          <% for (const r of d.past.rows) { %>
+          <tr>
+            <td class="py-2 pr-3"><a href="<%= hams_url('/assets/' + r.id) %>" class="text-blue-400 hover:text-blue-300"><%= r.asset_tag %></a><div class="text-xs text-slate-500"><%= [r.category, r.model_number || r.name].filter(Boolean).join(' · ') %></div></td>
+            <td class="py-2 pr-3 text-xs text-slate-400"><%= r.reason %></td>
+            <td class="py-2 text-right text-rose-300 whitespace-nowrap"><%= yrs(r.remaining_m) %></td>
+          </tr>
+          <% } %>
+        </tbody>
+      </table>
+    </div>
+    <% } %>
+  </div>
+</div>
+
+<div class="<%= card %>">
+  <h2 class="font-heading font-semibold text-white mb-1">Leavers still holding items</h2>
+  <p class="text-xs text-slate-500 mb-4">People who have left, or leave within <%= leavers.soonDays %> days, with devices, accessories or licences still assigned. The exit page lists exactly what to recover.</p>
+  <% if (!leavers.rows.length) { %>
+  <div class="text-center py-8 text-sm text-slate-500">Nobody who has left, or is leaving, still holds anything.</div>
+  <% } else { %>
+  <div class="overflow-x-auto">
+    <table class="w-full text-sm min-w-[640px]">
+      <thead class="text-left text-[11px] uppercase tracking-wider text-slate-500 border-b border-white/5"><tr><th class="py-2 pr-4">Person</th><th class="py-2 pr-4">Status</th><th class="py-2 pr-4 text-right">Devices</th><th class="py-2 pr-4 text-right">Accessories</th><th class="py-2 pr-4 text-right">Licences</th><th class="py-2"></th></tr></thead>
+      <tbody class="divide-y divide-white/5">
+        <% for (const p of leavers.rows) { %>
+        <tr>
+          <td class="py-2 pr-4 text-white"><%= p.name %><div class="text-xs text-slate-500"><%= p.employee_id || '' %></div></td>
+          <td class="py-2 pr-4"><span class="px-2 py-0.5 rounded-lg text-xs <%= p.kind === 'left' ? 'bg-rose-500/10 text-rose-300' : 'bg-amber-500/10 text-amber-300' %>"><%= p.kind === 'left' ? (p.deleted ? 'Deleted' : 'Left (' + p.status + ')') : 'Leaves ' + p.exit_date %></span></td>
+          <td class="py-2 pr-4 text-right text-slate-200"><%= fmt(p.assets) %></td>
+          <td class="py-2 pr-4 text-right text-slate-200"><%= fmt(p.accessories) %></td>
+          <td class="py-2 pr-4 text-right text-slate-200"><%= fmt(p.licenses) %></td>
+          <td class="py-2 text-right"><% if (canExit && !p.deleted) { %><a href="<%= hams_url('/users/' + p.id + '/exit') %>" class="text-xs text-blue-400 hover:text-blue-300 whitespace-nowrap">Offboarding check →</a><% } %></td>
+        </tr>
+        <% } %>
+      </tbody>
+    </table>
+  </div>
+  <% if (leavers.people > leavers.rows.length) { %><p class="text-[11px] text-slate-500 mt-3">Showing <%= leavers.rows.length %> of <%= fmt(leavers.people) %>.</p><% } %>
+  <% } %>
+</div>
+
+<script>
+  function alertPlan() {
+    return {
+      busy: false, error: '', lines: [], model: '',
+      async run() {
+        this.busy = true; this.error = '';
+        try {
+          const r = await fetch('<%= hams_url('/ai/alerts/plan') %>', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ _csrf: '<%= csrf_token %>' }) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || 'The plan could not be written.');
+          this.lines = j.lines; this.model = j.model;
+        } catch (e) { this.error = e.message; }
+        this.busy = false;
+      }
+    };
+  }
+</script>

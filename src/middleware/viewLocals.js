@@ -62,8 +62,18 @@ module.exports = function viewLocals(req, res, next) {
       const isSuperAdmin = navSuper;
       // Location SPOCs get the Location Workspace in the sidebar.
       const isSpoc = user ? !!(await db.get('SELECT 1 AS x FROM site_spocs WHERE user_id = $1 LIMIT 1', [user.id])) : false;
+      // New joiner approvals: the bell + review window for SPOCs (their sites) and IT (all sites).
+      const canReviewJoinees = !!user && (isSpoc || await canNav('assets.checkout', 'assets'));
       // AI capabilities that are switched on (empty set while AI is off), for optional AI cards.
       const aiOn = user ? await aiFlags.enabledSet() : new Set();
+      // First page after sign-in: remind a SPOC of upcoming joiners still awaiting approval (once).
+      let joineeReminder = null;
+      if (user && req.session && req.session.joinee_login_check) {
+        delete req.session.joinee_login_check;
+        if (isSpoc) {
+          try { joineeReminder = (await require('../services/joineeReviewService').loginReminder(user)).items; } catch (_) { joineeReminder = null; }
+        }
+      }
 
       const locals = {
         ...helpers,
@@ -80,6 +90,9 @@ module.exports = function viewLocals(req, res, next) {
         isSuperAdmin,
         isSpoc,
         aiOn,
+        canReviewJoinees,
+        joineeReminder,
+        reminderDays: 14,
         ...params
       };
       const content = await renderFile(view, locals);

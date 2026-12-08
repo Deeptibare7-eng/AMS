@@ -1,0 +1,311 @@
+<!-- HR Email Upload: saved Outlook email (.msg) → details read automatically → verify / edit → save.
+     Saved joinees continue in the table below (agent draft → review → Allocate → SPOC). -->
+<section x-data="hrEmailUpload()" class="bg-hams-card border border-white/5 rounded-3xl p-6 mb-6">
+  <div class="flex flex-wrap items-start justify-between gap-3 mb-5">
+    <div class="flex items-start gap-3">
+      <div class="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-400 flex items-center justify-center shrink-0"><i data-lucide="mail-plus" class="w-5 h-5"></i></div>
+      <div>
+        <h2 class="font-heading font-semibold text-white">HR Email Upload</h2>
+        <p class="text-xs text-slate-500 mt-0.5 max-w-2xl">Upload the HR joining email saved from Outlook. Employee name, CT email ID / Employee ID, designation, employment location and date of joining (the upload date when the email has none) are read automatically — check and correct them, then save to start the asset allocation below.</p>
+      </div>
+    </div>
+    <span class="px-2.5 py-1 rounded-lg bg-white/5 text-slate-400 text-[11px]" title="Direct Outlook integration will feed this same verification queue">Source: saved Outlook email (.msg)</span>
+  </div>
+
+  <div class="grid gap-5 lg:grid-cols-2">
+    <div>
+      <label class="block rounded-2xl border-2 border-dashed px-5 py-7 text-center cursor-pointer transition"
+             :class="dragging ? 'border-blue-400 bg-blue-500/5' : 'border-white/10 hover:border-white/20'"
+             @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="dragging = false; pick($event.dataTransfer.files)">
+        <input type="file" accept=".msg,application/vnd.ms-outlook" class="hidden" x-ref="file" @change="pick($event.target.files)">
+        <i data-lucide="upload-cloud" class="w-7 h-7 mx-auto text-slate-500"></i>
+        <div class="mt-2 text-sm text-slate-300" x-show="!uploading">Drop the saved email here, or <span class="text-blue-400">choose a file</span></div>
+        <div class="mt-2 text-sm text-blue-300" x-show="uploading" x-cloak>Reading the email…</div>
+        <div class="mt-1 text-[11px] text-slate-500">Outlook Message Format – Unicode (.msg), up to 25 MB</div>
+      </label>
+      <div x-show="uploadError" x-cloak class="mt-3 text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-xl px-4 py-3" x-text="uploadError"></div>
+      <details class="mt-3 text-xs text-slate-500">
+        <summary class="cursor-pointer text-slate-400 hover:text-slate-300">How to save the HR email from Outlook</summary>
+        <ol class="list-decimal ml-5 mt-2 space-y-1">
+          <li>Open the HR joining email in Outlook (double-click it so it opens in its own window).</li>
+          <li>Choose <span class="text-slate-300">File → Save As</span>.</li>
+          <li>Set <span class="text-slate-300">Save as type</span> to <span class="text-slate-300">Outlook Message Format - Unicode (*.msg)</span> and save.</li>
+          <li>Upload that file here. One email can list several joinees (a table or one block per joinee).</li>
+        </ol>
+      </details>
+    </div>
+
+    <div>
+      <div class="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-2">Awaiting verification (<%= hrEmails.length %>)</div>
+      <% if (!hrEmails.length) { %>
+      <div class="rounded-2xl border border-white/5 px-4 py-6 text-center text-sm text-slate-500">No HR emails waiting. Uploaded emails stay here until their details are saved or discarded.</div>
+      <% } else { %>
+      <ul class="divide-y divide-white/5 rounded-2xl border border-white/5 max-h-64 overflow-y-auto">
+        <% for (const e of hrEmails) { %>
+        <li class="flex items-center justify-between gap-3 px-4 py-3">
+          <div class="min-w-0">
+            <div class="text-sm text-white truncate" title="<%= e.subject %>"><%= e.subject || '(no subject)' %></div>
+            <div class="text-[11px] text-slate-500 truncate"><%= e.from_name || e.from_email || 'Unknown sender' %><%= e.received_at ? ' · ' + formatDate(e.received_at) : '' %> · <%= e.found %> joinee(s) found<%= e.created_by_name ? ' · uploaded by ' + e.created_by_name : '' %></div>
+          </div>
+          <div class="flex gap-2 shrink-0">
+            <button @click="open(<%= e.id %>)" class="px-3 py-1.5 rounded-lg bg-blue-600/15 hover:bg-blue-600/25 text-blue-300 text-xs">Verify</button>
+            <button @click="discard(<%= e.id %>, <%= JSON.stringify(e.subject || '(no subject)') %>)" class="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs">Discard</button>
+          </div>
+        </li>
+        <% } %>
+      </ul>
+      <% } %>
+    </div>
+  </div>
+
+  <!-- Verification window -->
+  <div x-show="intake" x-cloak class="fixed inset-0 z-[90] flex items-start justify-center px-4 py-8 overflow-y-auto">
+    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="close()"></div>
+    <div class="relative bg-hams-card border border-white/10 rounded-3xl p-6 w-full max-w-5xl" x-show="intake">
+      <div class="flex items-start justify-between gap-4 mb-4">
+        <div class="min-w-0">
+          <h3 class="font-heading font-semibold text-white">Verify joinee details</h3>
+          <p class="text-xs text-slate-500 mt-0.5">Read from the email — check every field against the email and correct anything before saving. Nothing is assigned yet: saved joinees get a drafted laptop/headset that still needs review and Allocate.</p>
+        </div>
+        <button @click="close()" class="text-slate-500 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+
+      <template x-if="intake">
+        <div>
+          <dl class="grid sm:grid-cols-3 gap-x-4 gap-y-1 text-xs border border-white/10 rounded-xl px-4 py-3 mb-4">
+            <div class="sm:col-span-3 flex gap-2"><dt class="text-slate-500 w-16 shrink-0">Subject</dt><dd class="text-white break-words" x-text="intake.subject || '(no subject)'"></dd></div>
+            <div class="flex gap-2"><dt class="text-slate-500 w-16 shrink-0">From</dt><dd class="text-slate-300 break-all" x-text="[intake.from_name, intake.from_email && '<' + intake.from_email + '>'].filter(Boolean).join(' ') || '—'"></dd></div>
+            <div class="flex gap-2"><dt class="text-slate-500 w-16 shrink-0">Received</dt><dd class="text-slate-300" x-text="fmtTime(intake.received_at)"></dd></div>
+            <div class="flex gap-2"><dt class="text-slate-500 w-16 shrink-0">File</dt><dd class="text-slate-300 break-all" x-text="(intake.file_name || '—') + (intake.attachments.length ? ' · ' + intake.attachments.length + ' attachment(s)' : '')"></dd></div>
+          </dl>
+
+          <div x-show="notice" class="mb-4 rounded-xl px-4 py-3 text-xs border bg-amber-500/10 border-amber-500/20 text-amber-300" x-text="notice"></div>
+          <div x-show="!intake.candidates.length" class="mb-4 rounded-xl px-4 py-3 text-xs border bg-amber-500/10 border-amber-500/20 text-amber-300">
+            No joinee details could be read from this email automatically. Enter them below — the email text is shown underneath for reference.
+          </div>
+          <div x-show="saveError" class="mb-4 text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-xl px-4 py-3" x-text="saveError"></div>
+
+          <div class="space-y-4">
+            <template x-for="(r, i) in rows" :key="r._key">
+              <div class="rounded-2xl border p-4" :class="r.include ? 'border-white/10' : 'border-white/5 opacity-50'">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <label class="flex items-center gap-2 text-sm text-white cursor-pointer">
+                    <input type="checkbox" x-model="r.include" class="rounded border-white/10 bg-hams-bg">
+                    <span x-text="'Joinee ' + (i + 1) + (r.name ? ' — ' + r.name : '')"></span>
+                  </label>
+                  <div class="flex flex-wrap gap-1.5">
+                    <template x-for="m in r.missing" :key="m"><span class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 text-[11px]" x-text="'Not in email: ' + m"></span></template>
+                    <span x-show="!r.manual && r.found.location && !r.location_id" class="px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 text-[11px]">Choose the office</span>
+                    <span x-show="r.manual" class="px-2 py-0.5 rounded bg-white/5 text-slate-400 text-[11px]">Added manually</span>
+                  </div>
+                </div>
+                <div class="grid gap-3 md:grid-cols-3">
+                  <div>
+                    <label class="block text-[11px] font-medium text-slate-400 mb-1">Employee Name *</label>
+                    <input type="text" x-model="r.name" maxlength="255" class="w-full px-3 py-2 rounded-xl bg-hams-bg border text-sm" :class="err(i, 'name') ? 'border-rose-500/60' : 'border-white/10'">
+                    <p class="text-[11px] mt-1" :class="err(i, 'name') ? 'text-rose-400' : 'text-slate-500'" x-text="err(i, 'name') || found(r, 'name')"></p>
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-medium text-slate-400 mb-1">CT Email ID / Employee ID *</label>
+                    <input type="text" x-model="r.ct_id" maxlength="50" placeholder="name.surname@citiustech.com" class="w-full px-3 py-2 rounded-xl bg-hams-bg border text-sm" :class="err(i, 'ct_id') ? 'border-rose-500/60' : 'border-white/10'">
+                    <p class="text-[11px] mt-1" :class="err(i, 'ct_id') ? 'text-rose-400' : 'text-slate-500'" x-text="err(i, 'ct_id') || found(r, 'ct_id') || 'Saved as the Employee ID; the allocation email goes here'"></p>
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-medium text-slate-400 mb-1">Designation *</label>
+                    <input type="text" x-model="r.designation" list="hr-designations" maxlength="100" class="w-full px-3 py-2 rounded-xl bg-hams-bg border text-sm" :class="err(i, 'designation') ? 'border-rose-500/60' : 'border-white/10'">
+                    <p class="text-[11px] mt-1" :class="err(i, 'designation') ? 'text-rose-400' : (ruleOf(r.designation) ? 'text-emerald-400/90' : 'text-amber-400/90')" x-text="err(i, 'designation') || laptopHint(r)"></p>
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-medium text-slate-400 mb-1">Employment Location *</label>
+                    <select x-model="r.location_id" class="w-full px-3 py-2 rounded-xl bg-hams-bg border text-sm" :class="err(i, 'location_id') ? 'border-rose-500/60' : 'border-white/10'">
+                      <option value="">Choose the office…</option>
+                      <template x-if="suggested(r).length">
+                        <optgroup label="Matching the email">
+                          <template x-for="l in suggested(r)" :key="'s' + l.id"><option :value="String(l.id)" :selected="String(l.id) === r.location_id" x-text="locLabel(l)"></option></template>
+                        </optgroup>
+                      </template>
+                      <optgroup label="All locations">
+                        <template x-for="l in locations" :key="l.id"><option :value="String(l.id)" :selected="String(l.id) === r.location_id && !suggested(r).some(s => s.id === l.id)" x-text="locLabel(l)"></option></template>
+                      </optgroup>
+                    </select>
+                    <p class="text-[11px] mt-1" :class="err(i, 'location_id') ? 'text-rose-400' : (locationNote(r).warn ? 'text-amber-400/90' : 'text-slate-500')" x-text="err(i, 'location_id') || locationNote(r).text"></p>
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-medium text-slate-400 mb-1">Employment Type</label>
+                    <select x-model="r.employment_status" class="w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10 text-sm">
+                      <option>Employee</option><option>Contractor</option>
+                    </select>
+                    <p class="text-[11px] mt-1 text-slate-500" x-text="found(r, 'employment_status')"></p>
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-medium text-slate-400 mb-1">Date of Joining *</label>
+                    <input type="date" x-model="r.date_of_joining" class="w-full px-3 py-2 rounded-xl bg-hams-bg border text-sm" :class="err(i, 'date_of_joining') ? 'border-rose-500/60' : 'border-white/10'">
+                    <p class="text-[11px] mt-1" :class="err(i, 'date_of_joining') ? 'text-rose-400' : (dateNote(r).warn ? 'text-amber-400/90' : 'text-slate-500')" x-text="err(i, 'date_of_joining') || dateNote(r).text"></p>
+                  </div>
+                </div>
+                <div x-show="r.extras && r.extras.length" class="mt-3 flex flex-wrap gap-1.5">
+                  <template x-for="e in (r.extras || [])" :key="e[0]"><span class="px-2 py-0.5 rounded bg-white/5 text-slate-400 text-[11px]" x-text="e[0] + ': ' + e[1]"></span></template>
+                </div>
+                <div x-show="r.manual" class="mt-2 text-right"><button @click="rows.splice(i, 1)" class="text-[11px] text-rose-400 hover:underline">Remove this row</button></div>
+              </div>
+            </template>
+          </div>
+
+          <button @click="addRow()" class="mt-3 text-xs text-blue-400 hover:underline">+ Add a joinee the email lists but wasn't picked up</button>
+
+          <details class="mt-4" x-show="intake.body_text" :open="!intake.candidates.length">
+            <summary class="cursor-pointer text-xs text-slate-400 hover:text-slate-300">Show the email text</summary>
+            <pre class="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-xl bg-hams-bg border border-white/10 p-4 text-[11px] text-slate-300 font-sans" x-text="intake.body_text"></pre>
+          </details>
+
+          <div class="flex flex-wrap items-center justify-between gap-3 mt-6 pt-4 border-t border-white/5">
+            <button @click="discard(intake.id, intake.subject || '(no subject)')" :disabled="saving" class="px-4 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-sm disabled:opacity-40">Discard email</button>
+            <div class="flex items-center gap-2">
+              <span class="text-xs text-slate-500" x-text="rows.filter(r => r.include).length + ' of ' + rows.length + ' selected'"></span>
+              <button @click="close()" class="px-4 py-2 rounded-xl bg-white/5 text-sm text-slate-300">Close</button>
+              <button @click="save()" :disabled="saving || !rows.some(r => r.include)" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed"
+                      x-text="saving ? 'Saving…' : 'Save & start allocation'"></button>
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+  </div>
+  <datalist id="hr-designations">
+    <% for (const d of designations) { %><option value="<%= d.name %>"><%= d.label %></option><% } %>
+  </datalist>
+</section>
+
+<script>
+function hrEmailUpload() {
+  var BASE = <%- safeJson(hams_url('/new-joinees/hr-email/')) %>;
+  var LOCATIONS = <%- safeJson(hrLocations) %>;
+  var RULES = <%- safeJson(designations) %>;
+  var ALIASES = <%- safeJson(designationAliases) %>;
+  var csrf = function () { return (document.querySelector('meta[name="csrf-token"]') || {}).content; };
+  var keySeq = 0;
+  var now = new Date();
+  var uploadDate = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+  function rowFrom(c, manual) {
+    return Object.assign({ include: true, ct_id: '', name: '', designation: '', location_id: '',
+      employment_status: 'Employee', date_of_joining: uploadDate, date_defaulted: true, found: {}, extras: [], missing: [], location_match: { how: 'missing', candidates: [] } },
+      c || {}, { _key: ++keySeq, manual: !!manual, location_id: c && c.location_id ? String(c.location_id) : '',
+        _matched: c && c.location_id ? String(c.location_id) : '', _uploadDate: (c && c.date_defaulted && c.date_of_joining) || uploadDate });
+  }
+  async function readJson(r) {
+    var j = null;
+    try { j = await r.json(); } catch (e) { /* not JSON */ }
+    if (!r.ok || !j || j.ok === false || j.success === false) {
+      var e = new Error((j && (j.message || (j.error && j.error.message))) || ('Request failed (' + r.status + ')'));
+      e.errors = j && j.errors; throw e;
+    }
+    return j;
+  }
+  return {
+    locations: LOCATIONS,
+    dragging: false, uploading: false, uploadError: '',
+    intake: null, rows: [], notice: '', saving: false, saveError: '', errors: [],
+    async pick(files) {
+      var f = files && files[0];
+      this.uploadError = '';
+      if (!f) return;
+      if (!/\.msg$/i.test(f.name)) { this.uploadError = 'Choose the email saved from Outlook as "Outlook Message Format - Unicode (*.msg)".'; return; }
+      var fd = new FormData();
+      fd.append('_csrf', csrf()); fd.append('file', f);
+      this.uploading = true;
+      try {
+        var j = await readJson(await fetch(BASE + 'upload', { method: 'POST', body: fd, credentials: 'same-origin', headers: { Accept: 'application/json' } }));
+        var notice = j.duplicate === 'review' ? 'This email was already uploaded and is waiting for verification — continuing with it.'
+          : j.duplicate === 'saved' ? 'This email was already saved' + (j.previous && j.previous.processed_by_name ? ' by ' + j.previous.processed_by_name : '') +
+            (j.previous && j.previous.processed_at ? ' on ' + this.fmtTime(j.previous.processed_at) : '') + '. Saving again updates joinees that are not allocated yet.'
+          : j.duplicate === 'discarded' ? 'This email was discarded before. Check the details again before saving.' : '';
+        this.show(j.intake, notice);
+      } catch (e) { this.uploadError = e.message; }
+      this.uploading = false;
+      if (this.$refs.file) this.$refs.file.value = '';
+    },
+    async open(id) {
+      this.uploadError = '';
+      try { this.show((await readJson(await fetch(BASE + id, { credentials: 'same-origin', headers: { Accept: 'application/json' } }))).intake, ''); }
+      catch (e) { this.uploadError = e.message; }
+    },
+    show(intake, notice) {
+      this.intake = intake; this.notice = notice || ''; this.saveError = ''; this.errors = [];
+      this.rows = intake.candidates.length ? intake.candidates.map(function (c) { return rowFrom(c, false); }) : [rowFrom(null, true)];
+    },
+    close() { if (!this.saving) { this.intake = null; this.rows = []; } },
+    addRow() { this.rows.push(rowFrom(null, true)); },
+    // Server errors carry the index within the included rows.
+    err(i, field) {
+      var idx = this.rows.slice(0, i + 1).filter(function (r) { return r.include; }).length - 1;
+      if (!this.rows[i].include) return '';
+      var e = this.errors.find(function (x) { return x.index === idx && x.field === field; });
+      return e ? e.message : '';
+    },
+    dateNote(r) {
+      if (r.date_defaulted && r.date_of_joining === r._uploadDate) return { warn: true, text: 'Not in the email — set to the upload date. Change it here or later (Admin / Location SPOC).' };
+      if (r.found && r.found.date_of_joining) return { warn: false, text: 'In email: ' + r.found.date_of_joining };
+      return { warn: false, text: r.manual ? 'Can be changed later by Admin / Location SPOC' : '' };
+    },
+    found(r, field) {
+      var raw = r.found && r.found[field];
+      return raw ? 'In email: ' + raw : (r.manual ? '' : 'Not found in the email');
+    },
+    ruleOf(d) {
+      var k = String(d || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      var name = (RULES.find(function (x) { return x.name.toLowerCase() === k; }) || {}).name || ALIASES[k];
+      return name ? RULES.find(function (x) { return x.name === name; }) : null;
+    },
+    laptopHint(r) {
+      if (!String(r.designation || '').trim()) return r.found && r.found.designation ? 'In email: ' + r.found.designation : 'Required';
+      var rule = this.ruleOf(r.designation);
+      return rule ? 'Laptop rule: ' + rule.name + ' — ' + rule.label : 'No laptop rule for this designation — the standard Engineer laptop is recommended';
+    },
+    suggested(r) {
+      var ids = (r.location_match && r.location_match.candidates) || [];
+      return ids.length > 1 ? LOCATIONS.filter(function (l) { return ids.indexOf(l.id) >= 0; }) : [];
+    },
+    locLabel(l) { return l.name + (l.site ? ' · ' + l.site + ' stock' : ' · no stock site'); },
+    locationNote(r) {
+      var raw = r.found && r.found.location, how = r.location_match && r.location_match.how;
+      var chosen = LOCATIONS.find(function (l) { return String(l.id) === r.location_id; });
+      if (chosen && !chosen.site) return { warn: true, text: chosen.name + ' has no stock site, so no laptop can be recommended there.' };
+      if (!raw) return { warn: !chosen, text: r.manual ? '' : 'Not found in the email' };
+      if (!chosen && how === 'ambiguous') return { warn: true, text: 'Email says "' + raw + '" — choose which office (matching ones are listed first).' };
+      if (!chosen) return { warn: true, text: 'Email says "' + raw + '" — not a known location, choose the office.' };
+      if (how === 'site' && r.location_match.candidates.length > 1 && String(r.location_id) === String(r._matched)) return { warn: true, text: 'Email says "' + raw + '" — matched by site; change it if they sit in another office.' };
+      return { warn: false, text: 'In email: ' + raw };
+    },
+    async save() {
+      this.saving = true; this.saveError = ''; this.errors = [];
+      var rows = this.rows.filter(function (r) { return r.include; }).map(function (r) {
+        return { ct_id: r.ct_id, name: r.name, designation: r.designation, location_id: r.location_id,
+          employment_status: r.employment_status, date_of_joining: r.date_of_joining };
+      });
+      try {
+        await readJson(await fetch(BASE + this.intake.id + '/save', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ _csrf: csrf(), rows: rows }) }));
+        window.location.reload();
+        return;
+      } catch (e) {
+        this.errors = e.errors || [];
+        this.saveError = e.message;
+      }
+      this.saving = false;
+    },
+    async discard(id, subject) {
+      if (!confirm('Discard the HR email "' + subject + '"? No joinees are added from it.')) return;
+      try {
+        await readJson(await fetch(BASE + id + '/discard', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ _csrf: csrf() }) }));
+        window.location.reload();
+      } catch (e) { this.uploadError = e.message; this.saveError = e.message; }
+    },
+    fmtTime(v) {
+      if (!v) return '—';
+      var d = new Date(v);
+      return isNaN(d) ? String(v) : d.toLocaleString(undefined, { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+  };
+}
+</script>

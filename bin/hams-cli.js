@@ -15,16 +15,54 @@ async function ensureMigrationsTable() {
     applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)`);
 }
 
+// The removed AI Insights feature (the Python ai-service) also used database/ai.sql, for other
+// tables: ai_predictions (a different one), ai_model_runs and ai_documents. On a database that
+// still has them, keep their rows under legacy_ai_insights_* names (with their indexes and
+// sequences, so the names are free) and forget that ai.sql, so the in-house AI layer's runs.
+async function retireAiInsights() {
+  const old = await db.get(`SELECT to_regclass('public.ai_model_runs') IS NOT NULL
+      OR EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ai_predictions' AND column_name = 'failure_risk_score') AS found`);
+  if (!old.found) return;
+  await db.tx(async t => {
+    await t.run(`DO $$
+      DECLARE tbl text; r record;
+      BEGIN
+        FOREACH tbl IN ARRAY ARRAY['ai_predictions', 'ai_model_runs', 'ai_documents'] LOOP
+          CONTINUE WHEN to_regclass('public.' || tbl) IS NULL;
+          FOR r IN SELECT i.relname FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid
+              WHERE x.indrelid = ('public.' || tbl)::regclass LOOP
+            EXECUTE format('ALTER INDEX %I RENAME TO %I', r.relname, left('legacy_' || r.relname, 63));
+          END LOOP;
+          FOR r IN SELECT s.relname FROM pg_depend d JOIN pg_class s ON s.oid = d.objid
+              WHERE d.refobjid = ('public.' || tbl)::regclass AND s.relkind = 'S' LOOP
+            EXECUTE format('ALTER SEQUENCE %I RENAME TO %I', r.relname, left('legacy_' || r.relname, 63));
+          END LOOP;
+          EXECUTE format('ALTER TABLE %I RENAME TO %I', tbl, 'legacy_ai_insights_' || substr(tbl, 4));
+        END LOOP;
+      END $$`);
+    if (!(await t.get(`SELECT to_regclass('public.ai_feature_snapshots') IS NOT NULL AS ok`)).ok) {
+      await t.run(`DELETE FROM migrations WHERE migration = 'ai.sql'`);
+    }
+  });
+  console.log('~ AI Insights tables kept as legacy_ai_insights_* (the feature was removed)');
+}
+
 async function migrate() {
   await ensureMigrationsTable();
+  await retireAiInsights();
   const dir = path.join(config.rootDir, 'database');
-  const files = ['schema.sql', 'heartbeat.sql', 'agents.sql', 'software.sql', 'new_joinees.sql', 'software_allocation.sql', 'software_prices.sql', 'performance_indexes.sql', 'security_hardening.sql', 'joinee_notifications.sql', 'optional_user_email.sql', 'location_spocs.sql', 'site_spoc_contacts.sql', 'ai.sql', 'ai_m2.sql', 'ai_m7.sql', 'ai_m8.sql'];
+  const files = ['schema.sql', 'heartbeat.sql', 'agents.sql', 'software.sql', 'new_joinees.sql', 'software_allocation.sql', 'software_prices.sql', 'performance_indexes.sql', 'security_hardening.sql', 'joinee_notifications.sql', 'optional_user_email.sql', 'location_spocs.sql', 'site_spoc_contacts.sql', 'site_spoc_seed.sql', 'ai.sql', 'ai_m2.sql', 'ai_m7.sql', 'ai_m8.sql', 'asset_planning.sql', 'joinee_lifecycle.sql', 'planning_snapshots.sql', 'hr_email_intake.sql', 'repairs.sql', 'ai_automation.sql', 'ai_invoice_details.sql', 'repair_jobs.sql', 'ai_insights.sql'];
   const applied = (await db.query('SELECT migration FROM migrations')).map(r => r.migration);
   const batchRow = await db.get('SELECT COALESCE(MAX(batch), 0) + 1 AS b FROM migrations');
   const batch = batchRow.b;
   for (const file of files) {
     if (applied.includes(file)) {
       console.log(`~ ${file} (already applied)`);
+      continue;
+    }
+    // Optional data seeds (e.g. site_spoc_seed.sql, written by tools/export-spoc-seed.js).
+    if (!fs.existsSync(path.join(dir, file))) {
+      console.log(`~ ${file} (not present, skipped)`);
       continue;
     }
     const sql = fs.readFileSync(path.join(dir, file), 'utf8');
@@ -142,6 +180,11 @@ async function main() {
         console.log(`Pruned ${count} expired API token(s).`);
         break;
       }
+      case 'repairs:watch': {
+        // The Faulty & Repairs daily check now: laptops likely to fail, reported to the Asset Management Team.
+        console.log(await require('../src/services/repairs').dailyWatch());
+        break;
+      }
       case 'joinees:recommend': {
         // Generate New Joinee allocation recommendations ahead of time (e.g. after a
         // bulk joinee import or from cron) so the first page view doesn't do it.
@@ -150,15 +193,15 @@ async function main() {
         console.log(`Drafted recommendations for ${count} new joinee(s); SPOC review still required.`);
         break;
       }
-      case 'ai:eval': {
-        // Read-only: measures the AI on the current database and prints the report.
-        await require('../src/ai/eval/run').main(process.argv[3] || '2024-01-01');
-        break;
-      }
       case 'insights:refresh': {
         // Recompute laptop quality grades and stock sites (also runs after imports and asset saves).
         const r = await require('../src/services/laptopInsightService').refresh();
         console.log(`Laptop insights: ${r.checked} assets checked, ${r.changed} updated in ${r.ms} ms.`);
+        break;
+      }
+      case 'ai:eval': {
+        // Read-only: measures the AI on the current database and prints the report.
+        await require('../src/ai/eval/run').main(process.argv[3] || '2024-01-01');
         break;
       }
       default:
@@ -167,18 +210,19 @@ Usage: node bin/hams-cli.js <command>
 
 Commands:
   migrate                 Apply database schema
-  migrate:rollback <f>    Undo one migration with database/<f>.down.sql (e.g. ai.sql)
-  seed                  Seed reference + demo data (prints a one-time admin password)
+  migrate:rollback <f>    Undo one migration with database/<f>.down.sql (e.g. repairs.sql)
+  seed                    Seed reference + demo data (prints a one-time admin password)
   routes                  Route info
   archive:purge           Purge expired soft-deleted records
   logs:cleanup            Enforce log retention policy
   reports:run-schedules   Execute due report schedules
   backup:run-schedules    Execute due backup schedules
   joinees:recommend       Generate New Joinee allocation recommendations
+  repairs:watch           Report laptops likely to fail to the Asset Management Team now
   insights:refresh        Recompute laptop quality grades and current locations
+  tokens:prune            Delete expired API tokens
   ai:eval [cutoff|part]   Measure the AI on this database (read-only; time split at cutoff, default 2024-01-01;
-                          part = search, lifecycle, anomaly, cost, nl, agents or drift for that part only)
-  tokens:prune            Delete expired API tokens`);
+                          part = search, lifecycle, anomaly, cost, nl, agents or drift for that part only)`);
     }
     process.exit(0);
   } catch (err) {

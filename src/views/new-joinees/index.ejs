@@ -12,6 +12,10 @@
   </div>
 </div>
 
+<% if (canImport) { %><%- await include('./_hr_email') %><% } %>
+
+<div class="mb-6"><%- await include('../automation/_idle_widget', { idleCategory: 'Laptop' }) %></div>
+
 <div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
   <div class="table-responsive">
     <table class="w-full min-w-[1100px] text-sm">
@@ -33,7 +37,7 @@
             <div class="text-[11px] mt-1 <%= j.spoc_names ? 'text-slate-500' : 'text-amber-400/80' %>">SPOC: <%= j.spoc_names || 'not set' %></div>
           </td>
           <td class="px-6 py-4"><span class="px-2.5 py-1 rounded-lg text-xs <%= j.employment_status === 'Contractor' ? 'bg-purple-500/10 text-purple-400' : 'bg-sky-500/10 text-sky-400' %>"><%= j.employment_status %></span></td>
-          <td class="px-6 py-4 text-slate-400"><%= formatDate(j.date_of_joining) %></td>
+          <td class="px-6 py-4 text-slate-400"><%- await include('../components/joining-date-cell', { j }) %></td>
           <td class="px-6 py-4"><span class="px-2.5 py-1 rounded-lg bg-indigo-500/10 text-indigo-400 text-xs"><%= j.designation %></span></td>
           <td class="px-6 py-4">
             <% if (j.laptop_model) { %>
@@ -60,6 +64,8 @@
           <td class="px-6 py-4">
             <% if (j.allocation_status !== 'allocated') { %>
             <div class="flex justify-end gap-2">
+              <button @click="$dispatch('open-joinee-review', { id: <%= j.id %> })" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600/15 hover:bg-blue-600/25 text-blue-300 text-xs" title="Review and edit every detail, then approve"><i data-lucide="clipboard-check" class="w-3.5 h-3.5"></i>Review</button>
+              <button @click="$dispatch('open-recommend', { id: <%= j.id %> })" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 text-xs" title="Recommended laptops from this site's stock, ranked, with one-click Assign"><i data-lucide="sparkles" class="w-3.5 h-3.5"></i>Recommend</button>
               <button @click="openEdit(NJ_DATA[<%= j.id %>])" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-xs"><i data-lucide="edit-3" class="w-3.5 h-3.5"></i>Edit</button>
               <% if (j.draft_laptop_asset_id) { %>
               <button @click="openPreview(<%= j.id %>)" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-xs" title="Preview the allocation email"><i data-lucide="mail" class="w-3.5 h-3.5"></i>Email</button>
@@ -71,7 +77,7 @@
               </form>
               <% } %>
               <form method="POST" action="<%= hams_url('/new-joinees/' + j.id + '/allocate') %>" onsubmit="return confirm(<%= JSON.stringify('Allocate the drafted laptop' + (j.draft_headphone_accessory_id ? ' and headphones' : ' (no headphones available — laptop only)') + ' to ' + j.name + '? This finalizes the assignment and emails the joinee.') %>)">
-                <%- csrf_field %>
+                <%- csrf_field %><input type="hidden" name="version" value="<%= j.version %>">
                 <button type="submit" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium disabled:opacity-40 disabled:cursor-not-allowed" <%= !j.draft_laptop_asset_id ? 'disabled' : '' %>><i data-lucide="check" class="w-3.5 h-3.5"></i>Allocate</button>
               </form>
             </div>
@@ -176,6 +182,7 @@
     <p class="text-xs text-slate-500 mb-4" x-text="joinee ? joinee.name + ' · ' + joinee.designation + ' · ' + joinee.locationName + ' — agent recommendation: ' + joinee.ruleLabel : ''"></p>
     <form method="POST" :action="joinee ? njUrl + joinee.id + '/allocation' : '#'" class="space-y-4">
       <%- csrf_field %>
+      <input type="hidden" name="version" :value="joinee ? joinee.version : ''">
       <div>
         <label class="block text-xs font-medium text-slate-400 mb-1.5">Laptop * <span class="text-slate-500 font-normal" x-text="joinee ? (joinee.site ? '(' + joinee.site + ' stock, best first)' : '(no stock site for ' + joinee.locationName + ')') : ''"></span></label>
         <select name="laptop_asset_id" x-model="laptopId" required class="w-full px-4 py-2.5 rounded-xl bg-hams-bg border border-white/10 text-sm">
@@ -210,6 +217,8 @@
 </div>
 </div>
 
+<%- await include('./_recommended') %>
+
 <script>
 var NJ_LAPTOPS = <%- safeJson(allocationOptions.laptops) %>;
 var NJ_HEADPHONES = <%- safeJson(allocationOptions.headphones) %>;
@@ -217,7 +226,7 @@ var NJ_DATA = <%- safeJson(Object.fromEntries(newJoinees.map(j => [j.id, {
   id: j.id, name: j.name, designation: j.designation,
   locationId: j.location_id, locationName: j.location_name || 'this location', site: j.site,
   premiumOnly: j.rule.premiumOnly, ruleLabel: j.rule.label,
-  laptopId: j.draft_laptop_asset_id, headphoneId: j.draft_headphone_accessory_id
+  laptopId: j.draft_laptop_asset_id, headphoneId: j.draft_headphone_accessory_id, version: j.version
 }]))) %>;
 function njSection() {
   return {

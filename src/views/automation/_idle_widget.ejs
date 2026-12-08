@@ -1,0 +1,127 @@
+<%# Idle Inventory (AI Phase 2): assets in stock and unassigned for more than X days (X: Settings > AI,
+    default 30), loaded after the page so it never slows it down. Optional idleCategory: start on one
+    category (e.g. 'Laptop'), with a switch to all assets. %>
+<% const idleCat = typeof idleCategory === 'undefined' ? null : idleCategory; %>
+<div class="bg-hams-card border border-white/5 rounded-3xl p-6" x-data="idleWidget(<%= JSON.stringify(hams_url('/ai/idle-inventory.json')) %>, <%= JSON.stringify(idleCat) %>, <%= JSON.stringify(csrf_token) %>)" x-init="load(); loadIdeas()">
+  <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
+    <div class="min-w-0">
+      <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="hourglass" class="w-4 h-4 text-amber-300"></i>Idle inventory</h2>
+      <p class="text-xs text-slate-500 mt-0.5" x-text="d ? 'In stock and unassigned for more than ' + d.days + ' days' + (d.category ? ' · ' + d.category + 's' : ' · all assets') : 'In stock and unassigned for a long time'"></p>
+    </div>
+    <% if (idleCat) { %>
+    <div class="flex rounded-xl bg-white/5 p-0.5 text-xs">
+      <button type="button" @click="setCat(<%= JSON.stringify(idleCat) %>)" class="px-3 py-1.5 rounded-lg" :class="cat ? 'bg-white/10 text-white' : 'text-slate-400 hover:text-white'"><%= idleCat %>s</button>
+      <button type="button" @click="setCat(null)" class="px-3 py-1.5 rounded-lg" :class="!cat ? 'bg-white/10 text-white' : 'text-slate-400 hover:text-white'">All assets</button>
+    </div>
+    <% } %>
+  </div>
+  <div x-show="busy" class="py-6 text-sm text-slate-500 flex items-center gap-2"><i data-lucide="loader-circle" class="w-4 h-4 animate-spin"></i>Counting idle stock…</div>
+  <div x-show="err && !busy" x-cloak class="px-4 py-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-sm text-rose-200" x-text="err"></div>
+  <template x-if="d && !busy && !err">
+    <div>
+      <div class="grid grid-cols-3 gap-3 mb-4">
+        <div class="rounded-2xl bg-white/[0.03] p-3"><div class="text-xs text-slate-500">Idle</div><div class="text-xl font-semibold text-white" x-text="n(d.total)"></div><div class="text-[11px] text-slate-500" x-text="'of ' + n(d.in_stock) + ' in stock'"></div></div>
+        <div class="rounded-2xl bg-white/[0.03] p-3"><div class="text-xs text-slate-500">Over 90 days</div><div class="text-xl font-semibold text-amber-300" x-text="n(d.over_90)"></div></div>
+        <div class="rounded-2xl bg-white/[0.03] p-3"><div class="text-xs text-slate-500">Over 180 days</div><div class="text-xl font-semibold text-rose-300" x-text="n(d.over_180)"></div></div>
+      </div>
+      <template x-if="!d.total"><p class="text-sm text-slate-400">Nothing has been idle for more than <span x-text="d.days"></span> days.</p></template>
+      <template x-if="d.total">
+        <div>
+          <div class="flex flex-wrap gap-1.5 mb-4 text-[11px]">
+            <template x-for="c in (cat ? d.by_site : d.by_category)" :key="c.name">
+              <span class="px-2 py-1 rounded-lg bg-white/5 text-slate-300"><span x-text="c.name"></span> <span class="text-slate-500" x-text="n(c.n)"></span></span>
+            </template>
+          </div>
+          <div class="text-xs text-slate-500 mb-2">Longest idle</div>
+          <ul class="divide-y divide-white/5 text-sm">
+            <template x-for="a in d.oldest" :key="a.id">
+              <li class="py-2 flex items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <a :href="assetUrl(a.id)" class="text-blue-400 hover:underline font-mono text-xs" x-text="a.asset_tag"></a>
+                  <span class="text-slate-300 ml-1" x-text="a.name"></span>
+                  <div class="text-[11px] text-slate-500 truncate" x-text="[a.category, a.site, 'since ' + a.since + (a.from === 'added to the register' ? ' (register date)' : '')].filter(Boolean).join(' · ')"></div>
+                </div>
+                <span class="shrink-0 px-2 py-0.5 rounded-lg text-xs" :class="a.days > 180 ? 'bg-rose-500/10 text-rose-300' : 'bg-amber-500/10 text-amber-300'" x-text="n(a.days) + ' days'"></span>
+              </li>
+            </template>
+          </ul>
+        </div>
+      </template>
+      <p class="mt-3 text-[11px] text-slate-500">Since: the stock date in Machine Name or the last return; otherwise the register date. The number of days is set in Settings &gt; AI.</p>
+    </div>
+  </template>
+
+  <div class="mt-5 pt-4 border-t border-white/5">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+      <div class="text-sm text-white font-medium flex items-center gap-2"><i data-lucide="repeat" class="w-4 h-4 text-slate-400"></i>Redeployment suggestions</div>
+      <button type="button" x-show="ideas && ideas.ready" @click="askAi()" :disabled="aiBusy" class="px-3 py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 text-violet-300 text-xs inline-flex items-center gap-1.5 disabled:opacity-50">
+        <i data-lucide="sparkles" class="w-3.5 h-3.5"></i><span x-text="aiBusy ? 'Thinking…' : (ideas && ideas.source === 'ai' ? 'Ask again' : 'Ask AI')"></span></button>
+    </div>
+    <div x-show="ideasBusy" class="text-xs text-slate-500 flex items-center gap-2"><i data-lucide="loader-circle" class="w-3.5 h-3.5 animate-spin"></i>Comparing idle stock with joinee demand…</div>
+    <div x-show="ideasErr && !ideasBusy" x-cloak class="text-xs text-rose-300" x-text="ideasErr"></div>
+    <template x-if="ideas && !ideasBusy">
+      <div>
+        <p class="text-[11px] mb-2" :class="ideas.source === 'ai' ? 'text-violet-300' : 'text-slate-500'" x-text="ideas.source === 'ai' ? 'Suggested by the AI from the counts per site (sites and numbers checked). Nothing is moved: act on them in Hardware.' : 'From fixed rules: idle usable laptops per site against joinees waiting without one. Nothing is moved: act on them in Hardware.'"></p>
+        <p x-show="aiErr" class="text-[11px] text-amber-300 mb-2" x-text="'AI suggestions not available: ' + aiErr.replace(/[.s]+$/, '') + '. Showing the rule-based ones.'"></p>
+        <p x-show="ideas.ai_note" class="text-[11px] text-amber-300 mb-2" x-text="ideas.ai_note"></p>
+        <p x-show="!ideas.ready && ideas.reason" class="text-[11px] text-slate-500 mb-2" x-text="ideas.reason"></p>
+        <template x-if="!ideas.suggestions.length"><p class="text-xs text-slate-400">No redeployment needed: no site is short of laptops for its joinees, and no large idle surplus was found.</p></template>
+        <ul class="space-y-1.5">
+          <template x-for="(sug, i) in ideas.suggestions" :key="i">
+            <li class="text-xs text-slate-300 flex items-start gap-2">
+              <span class="mt-0.5 shrink-0 px-1.5 py-0.5 rounded text-[10px]" :class="sug.kind === 'move' ? 'bg-blue-500/10 text-blue-300' : 'bg-white/5 text-slate-400'" x-text="sug.kind === 'move' ? sug.count + ' → ' + sug.to_site : (sug.kind === 'review' ? 'Review' : 'Idea')"></span>
+              <span x-text="sug.text"></span>
+            </li>
+          </template>
+        </ul>
+      </div>
+    </template>
+  </div>
+</div>
+<script>
+if (!window.idleWidget) {
+  window.idleWidget = function (url, category, csrf) {
+    const ideasUrl = url.replace(/.json$/, '/suggestions');
+    return {
+      d: null, busy: false, err: '', cat: category,
+      ideas: null, ideasBusy: false, ideasErr: '', aiBusy: false, aiErr: '',
+      async loadIdeas() {
+        this.ideasBusy = true; this.ideasErr = '';
+        try {
+          const r = await fetch(ideasUrl + '.json', { headers: { Accept: 'application/json' } });
+          const j = await r.json().catch(() => ({ error: 'Unexpected response (HTTP ' + r.status + ').' }));
+          if (!r.ok) throw new Error(j.error || 'Could not load the suggestions.');
+          this.ideas = j;
+        } catch (e) { this.ideasErr = e.message || 'Could not load the suggestions.'; }
+        this.ideasBusy = false;
+        this.$nextTick(() => window.lucide && window.lucide.createIcons());
+      },
+      async askAi() {
+        this.aiBusy = true; this.aiErr = '';
+        try {
+          const r = await fetch(ideasUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ _csrf: csrf }) });
+          const j = await r.json().catch(() => ({ error: 'unexpected response' }));
+          if (!r.ok) throw new Error(j.error || 'request failed');
+          this.ideas = j;
+        } catch (e) { this.aiErr = e.message || 'request failed'; }
+        this.aiBusy = false;
+        this.$nextTick(() => window.lucide && window.lucide.createIcons());
+      },
+      n(x) { return Number(x || 0).toLocaleString(); },
+      assetUrl(id) { return url.replace(/\/ai\/idle-inventory\.json$/, '/assets/' + id); },
+      setCat(c) { if (this.cat === c) return; this.cat = c; this.load(); },
+      async load() {
+        this.busy = true; this.err = '';
+        try {
+          const r = await fetch(url + (this.cat ? '?category=' + encodeURIComponent(this.cat) : ''), { headers: { Accept: 'application/json' } });
+          const j = await r.json().catch(() => ({ error: 'Unexpected response (HTTP ' + r.status + ').' }));
+          if (!r.ok) throw new Error(j.error || 'Could not count idle stock.');
+          this.d = j;
+        } catch (e) { this.err = e.message || 'Could not count idle stock.'; }
+        this.busy = false;
+        this.$nextTick(() => window.lucide && window.lucide.createIcons());
+      }
+    };
+  };
+}
+</script>

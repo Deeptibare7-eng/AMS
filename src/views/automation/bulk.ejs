@@ -1,0 +1,390 @@
+<%
+  const card = 'bg-hams-card border border-white/5 rounded-3xl p-6';
+  const field = 'w-full px-2.5 py-1.5 rounded-lg bg-hams-bg border border-white/10 text-sm outline-none focus:border-blue-500';
+  const safe = v => JSON.stringify(v === undefined ? null : v).replace(/</g, '\\u003c');
+  const today = new Date().toISOString().slice(0, 10);
+%>
+<div x-data="bulkPage()" x-init="init()">
+  <div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+    <div class="min-w-0">
+      <h1 class="font-heading text-2xl md:text-3xl font-bold text-white flex items-center gap-3"><i data-lucide="layers" class="w-7 h-7 text-blue-400"></i>Bulk Entry &amp; Green Recycle</h1>
+      <p class="text-sm text-slate-500 mt-1 max-w-3xl">Add or update many assets from a CSV or Excel sheet, or move a batch of assets to Green Recycle. Claude can read recycle certificates for you. You see every row before anything is saved.</p>
+    </div>
+    <a href="<%= hams_url('/ai/invoices') %>" class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200 inline-flex items-center gap-2"><i data-lucide="scan-text" class="w-4 h-4"></i>From an invoice</a>
+  </div>
+
+  <div class="flex gap-2 mb-6">
+    <% if (canCreate) { %><button type="button" @click="go('csv')" class="px-4 py-2 rounded-xl text-sm font-medium" :class="tab === 'csv' ? 'bg-blue-600 text-white' : 'bg-white/5 text-slate-300 hover:bg-white/10'"><i data-lucide="sheet" class="w-4 h-4 inline -mt-0.5 mr-1"></i>CSV / Excel</button><% } %>
+    <% if (canEdit) { %><button type="button" @click="go('recycle')" class="px-4 py-2 rounded-xl text-sm font-medium" :class="tab === 'recycle' ? 'bg-emerald-600 text-white' : 'bg-white/5 text-slate-300 hover:bg-white/10'"><i data-lucide="recycle" class="w-4 h-4 inline -mt-0.5 mr-1"></i>Green Recycle</button><% } %>
+  </div>
+
+  <% if (canCreate) { %>
+  <!-- ======================= CSV / Excel ======================= -->
+  <div x-show="tab === 'csv'" x-cloak>
+    <div class="grid lg:grid-cols-3 gap-6" x-show="!csv.rows.length">
+      <div class="lg:col-span-2 <%= card %>">
+        <h2 class="font-heading font-semibold text-white mb-1">1. Upload a sheet</h2>
+        <p class="text-sm text-slate-500 mb-4">Columns are matched by name (Serial No, Item, Brand, Model, Category, Qty, Purchase date, Cost, Warranty, Vendor, Invoice no., Location, Condition, Notes…). A row whose asset tag or serial number already exists updates that asset; the rest are added.</p>
+        <label class="block border-2 border-dashed border-white/10 hover:border-white/20 rounded-3xl p-8 text-center cursor-pointer"
+               @dragover.prevent @drop.prevent="csv.file = $event.dataTransfer.files[0]">
+          <i data-lucide="file-spreadsheet" class="w-9 h-9 mx-auto text-blue-300"></i>
+          <div class="mt-2 text-white font-medium" x-text="csv.file ? csv.file.name : 'Drop a CSV or Excel file, or click to choose'"></div>
+          <div class="text-xs text-slate-500 mt-1">.csv or .xlsx · up to 5,000 rows</div>
+          <input type="file" accept=".csv,.txt,.xlsx,.xlsm" class="sr-only" @change="csv.file = $event.target.files[0]">
+        </label>
+        <div class="mt-4 flex items-center gap-3">
+          <button type="button" @click="preview()" :disabled="!csv.file || csv.busy" class="px-5 py-2.5 rounded-xl text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 inline-flex items-center gap-2"><i data-lucide="eye" class="w-4 h-4"></i><span x-text="csv.busy ? 'Reading…' : 'Preview'"></span></button>
+          <span class="text-sm text-rose-300" x-text="csv.error"></span>
+        </div>
+      </div>
+      <div class="<%= card %>">
+        <h2 class="font-heading font-semibold text-white mb-3">Good to know</h2>
+        <ul class="space-y-2 text-sm text-slate-400 list-disc ml-4">
+          <li>A blank category is filled in from the item name (Laptop, Monitor, Mobile Device…). You can change it.</li>
+          <li>Quantity 5 with no serial creates 5 assets. A row with a serial is one asset.</li>
+          <li>Condition: New, Good, Fair, Poor or Damaged. It drives Asset Aging.</li>
+          <li>Warranty in months is turned into a warranty expiry date from the purchase date.</li>
+          <li>Every created or changed asset is in the activity log.</li>
+        </ul>
+        <a href="data:text/csv;charset=utf-8,<%= encodeURIComponent('Serial Number,Item Name,Brand,Model,Category,Qty,Purchase Date,Unit Cost,Warranty (months),Vendor,Invoice No,Location,Condition,Notes\nPF3ABC12,ThinkPad E14 Gen 5,Lenovo,21JK,Laptop,1,2026-04-15,68500,36,Acme Infotech,INV-2041,,New,\n,Dell P2422H Monitor,Dell,P2422H,,5,2026-04-15,14200,36,Acme Infotech,INV-2041,,New,') %>" download="bulk-entry-template.csv" class="mt-4 inline-flex items-center gap-1.5 text-xs text-blue-400 hover:underline"><i data-lucide="download" class="w-3.5 h-3.5"></i>Download a template</a>
+      </div>
+    </div>
+
+    <template x-if="csv.rows.length">
+      <div>
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div class="flex flex-wrap gap-2">
+            <template x-for="c in chips()" :key="c[0]">
+              <button type="button" @click="csv.filter = c[0]; csv.page = 1" class="px-3 py-1.5 rounded-xl text-xs font-medium border" :class="csv.filter === c[0] ? 'bg-white/10 border-white/20 text-white' : 'border-white/5 text-slate-400 hover:text-slate-200'">
+                <span x-text="c[1]"></span> <span class="ml-1 text-slate-500" x-text="c[2]"></span>
+              </button>
+            </template>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" @click="resetCsv()" class="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-300">Start over</button>
+            <button type="button" @click="applyCsv()" :disabled="csv.applying || !chosen().length" class="px-5 py-2 rounded-xl text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 inline-flex items-center gap-2">
+              <i data-lucide="check" class="w-4 h-4"></i><span x-text="csv.applying ? 'Saving ' + csv.progress + '%' : 'Save ' + chosen().length + ' row(s)'"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="mb-4 px-4 py-3 rounded-2xl bg-white/[0.03] border border-white/5 text-xs text-slate-400">
+          <span class="text-slate-300">Columns:</span>
+          <template x-for="(h, i) in csv.headers" :key="i"><span class="mr-3"><span x-text="h || '(blank)'"></span> → <span :class="csv.mapping[i] ? 'text-emerald-300' : 'text-slate-600'" x-text="csv.mapping[i] ? csv.fields[csv.mapping[i]] : 'not used'"></span></span></template>
+          <div x-show="csv.truncated" class="mt-1 text-amber-300">Only the first 5,000 rows were read: split the file.</div>
+        </div>
+
+        <template x-if="csv.result">
+          <div class="mb-4 px-4 py-3 rounded-2xl border text-sm" :class="csv.result.failed ? 'bg-amber-500/10 border-amber-500/20 text-amber-100' : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-100'">
+            <span x-text="csv.result.created + ' asset(s) created, ' + csv.result.updated + ' updated' + (csv.result.failed ? ', ' + csv.result.failed + ' row(s) failed (see the rows marked Failed)' : '') + '.'"></span>
+          </div>
+        </template>
+
+        <div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
+          <div class="overflow-x-auto"><table class="w-full min-w-[1200px] text-sm">
+            <thead><tr class="text-left text-xs text-slate-500 border-b border-white/5">
+              <th class="px-3 py-2 w-8"><input type="checkbox" @change="toggleAll($event.target.checked)"></th>
+              <th class="px-3 py-2 font-medium">Row</th><th class="px-3 py-2 font-medium">What happens</th><th class="px-3 py-2 font-medium">Asset tag / serial</th>
+              <th class="px-3 py-2 font-medium">Item</th><th class="px-3 py-2 font-medium">Category</th><th class="px-3 py-2 font-medium">Qty</th>
+              <th class="px-3 py-2 font-medium">Purchased</th><th class="px-3 py-2 font-medium">Cost</th><th class="px-3 py-2 font-medium">Condition</th>
+              <th class="px-3 py-2 font-medium w-[28%]">Details</th><th></th>
+            </tr></thead>
+            <tbody>
+              <template x-for="r in pageRows()" :key="r.n">
+                <tr class="border-b border-white/5 align-top" :class="r.action === 'error' && 'bg-rose-500/[0.03]'">
+                  <td class="px-3 py-2"><input type="checkbox" x-model="r.include" :disabled="!(r.action === 'create' || r.action === 'update') || !!r.done"></td>
+                  <td class="px-3 py-2 text-slate-500" x-text="r.n"></td>
+                  <td class="px-3 py-2"><span class="px-2 py-0.5 rounded-lg text-xs" :class="pill(r)[0]" x-text="pill(r)[1]"></span></td>
+                  <td class="px-3 py-2 text-slate-300"><div x-text="r.match ? r.match.asset_tag : (r.data.asset_tag || 'new tag')"></div><div class="text-xs text-slate-500 font-mono" x-text="r.data.serial_number || ''"></div></td>
+                  <td class="px-3 py-2 text-white"><div x-text="r.data.name || ''"></div><div class="text-xs text-slate-500" x-text="[r.data.brand, r.data.model].filter(Boolean).join(' · ')"></div></td>
+                  <td class="px-3 py-2 text-slate-300"><span x-text="r.data.category || ''"></span> <span x-show="r.guessed" class="ml-1 px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 text-[10px]">AI</span></td>
+                  <td class="px-3 py-2 text-slate-300" x-text="r.data.quantity || 1"></td>
+                  <td class="px-3 py-2 text-slate-300 whitespace-nowrap" x-text="r.data.purchase_date || ''"></td>
+                  <td class="px-3 py-2 text-slate-300" x-text="r.data.purchase_cost !== undefined ? Number(r.data.purchase_cost).toLocaleString('en-IN') : ''"></td>
+                  <td class="px-3 py-2 text-slate-300" x-text="r.data.condition || ''"></td>
+                  <td class="px-3 py-2 text-xs space-y-0.5">
+                    <template x-for="c in r.changes" :key="c.key"><div class="text-slate-300"><span class="text-slate-500" x-text="c.field + ':'"></span> <span class="line-through text-slate-500" x-text="c.from || '(blank)'"></span> → <span x-text="c.to"></span></div></template>
+                    <template x-for="m in r.errors" :key="m"><div class="text-rose-300" x-text="m"></div></template>
+                    <template x-for="m in r.warnings" :key="m"><div class="text-amber-300" x-text="m"></div></template>
+                    <template x-if="r.done"><div :class="r.done.ok ? 'text-emerald-300' : 'text-rose-300'" x-text="r.done.ok ? (r.done.action === 'skip' ? 'No change' : (r.done.action === 'create' ? 'Created ' : 'Updated ') + r.done.asset_tag) : 'Failed: ' + r.done.error"></div></template>
+                  </td>
+                  <td class="px-3 py-2"><button type="button" x-show="!r.done || !r.done.ok" @click="edit(r)" class="p-1.5 rounded-lg hover:bg-white/10 text-slate-400" title="Edit this row"><i data-lucide="pencil" class="w-4 h-4"></i></button></td>
+                </tr>
+              </template>
+            </tbody>
+          </table></div>
+          <div class="px-6 py-3 flex items-center justify-between text-xs text-slate-500" x-show="pages() > 1">
+            <span x-text="'Page ' + csv.page + ' of ' + pages()"></span>
+            <span class="flex gap-2"><button type="button" @click="csv.page = Math.max(1, csv.page - 1)" class="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10">Previous</button><button type="button" @click="csv.page = Math.min(pages(), csv.page + 1)" class="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10">Next</button></span>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- edit one row -->
+    <div x-show="csv.editing" x-cloak class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" @keydown.escape.window="csv.editing = null">
+      <div class="bg-hams-card border border-white/10 rounded-3xl p-6 w-full max-w-3xl max-h-[90vh] overflow-y-auto" @click.outside="csv.editing = null">
+        <h2 class="font-heading font-semibold text-white mb-4" x-text="'Row ' + (csv.editing ? csv.editing.n : '')"></h2>
+        <div class="grid md:grid-cols-3 gap-3" x-show="csv.editing">
+          <% for (const [k, f] of Object.entries(FIELDS)) { %>
+          <div class="<%= k === 'notes' || k === 'name' ? 'md:col-span-3' : '' %>">
+            <label class="block text-[11px] text-slate-500 mb-1"><%= f.label %></label>
+            <% if (k === 'condition') { %>
+            <select x-model="csv.draft.condition" class="<%= field %>"><option value="">Not set</option><% for (const c of ['New', 'Good', 'Fair', 'Poor', 'Damaged']) { %><option><%= c %></option><% } %></select>
+            <% } else { %>
+            <input x-model="csv.draft['<%= k %>']" class="<%= field %>" <%- k.endsWith('_date') || k === 'warranty_expiry' ? 'placeholder="YYYY-MM-DD"' : '' %>>
+            <% } %>
+          </div>
+          <% } %>
+        </div>
+        <div class="mt-5 flex justify-end gap-2">
+          <button type="button" @click="csv.editing = null" class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-300">Cancel</button>
+          <button type="button" @click="saveEdit()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm text-white">Check again</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <% } %>
+
+  <% if (canEdit) { %>
+  <!-- ======================= Green Recycle ======================= -->
+  <div x-show="tab === 'recycle'" x-cloak>
+    <div class="grid lg:grid-cols-2 gap-6">
+      <div class="<%= card %>">
+        <h2 class="font-heading font-semibold text-white mb-1 flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-300"></i>Read a recycle certificate</h2>
+        <p class="text-sm text-slate-500 mb-4">Upload the recycler's certificate or invoice (PDF or photo). Claude reads the vendor, certificate number, date and every serial number, then the assets are matched below.</p>
+        <% if (!ready) { %><div class="mb-3 px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200"><% if (typeof aiReason !== 'undefined' && aiReason && !/not set up/.test(aiReason)) { %><%= aiReason %><% } else { %>Needs Claude: add <code>ANTHROPIC_API_KEY</code> to <code>.env</code> and restart.<% } %> You can still paste serial numbers.</div><% } %>
+        <label class="block border-2 border-dashed border-white/10 hover:border-white/20 rounded-2xl p-6 text-center cursor-pointer" @dragover.prevent @drop.prevent="rc.files = [...$event.dataTransfer.files]">
+          <i data-lucide="file-badge" class="w-8 h-8 mx-auto text-emerald-300"></i>
+          <div class="mt-2 text-sm text-white" x-text="rc.files.length ? rc.files.map(f => f.name).join(', ') : 'Drop certificates here, or click to choose'"></div>
+          <input type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.gif" class="sr-only" @change="rc.files = [...$event.target.files]" <%= ready ? '' : 'disabled' %>>
+        </label>
+        <div class="mt-3 flex items-center gap-3">
+          <button type="button" @click="readCert()" :disabled="!rc.files.length || rc.reading" class="px-4 py-2 rounded-xl text-sm font-medium bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-50 inline-flex items-center gap-2" <%= ready ? '' : 'disabled' %>>
+            <i data-lucide="sparkles" class="w-4 h-4" x-show="!rc.reading"></i><i data-lucide="loader-circle" class="w-4 h-4 animate-spin" x-show="rc.reading"></i><span x-text="rc.reading ? 'Claude is reading…' : 'Read with AI'"></span>
+          </button>
+          <span class="text-xs text-rose-300" x-text="rc.readError"></span>
+        </div>
+        <template x-if="rc.docs.length > 1">
+          <div class="mt-4 space-y-1 text-xs">
+            <div class="text-slate-500">Certificates read: choose the one to apply</div>
+            <template x-for="d in rc.docs" :key="d.id"><button type="button" @click="useDoc(d)" class="block w-full text-left px-3 py-2 rounded-xl border" :class="rc.doc && rc.doc.id === d.id ? 'border-violet-400/50 bg-violet-500/10 text-white' : 'border-white/5 text-slate-300 hover:bg-white/5'" x-text="d.file_name + ' · ' + d.statusText"></button></template>
+          </div>
+        </template>
+        <% if (recent.length) { %>
+        <div class="mt-5 pt-4 border-t border-white/5">
+          <div class="text-xs text-slate-500 mb-2">Earlier certificates</div>
+          <% for (const r of recent) { %>
+          <button type="button" @click="openBatch('<%= r.batch_id %>')" class="block w-full text-left text-xs text-slate-400 hover:text-slate-200 py-1"><%= new Date(r.created_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) %> · <%= r.files %> file(s) · <%= r.statuses %><%= r.assets ? ' · ' + r.assets + ' recycled' : '' %></button>
+          <% } %>
+        </div>
+        <% } %>
+      </div>
+
+      <div class="<%= card %>">
+        <h2 class="font-heading font-semibold text-white mb-1">Or paste serial numbers / asset tags</h2>
+        <p class="text-sm text-slate-500 mb-4">One per line, or separated by commas. FAMS barcodes work too. Coming from Asset Aging fills this in for you.</p>
+        <textarea x-model="rc.codes" rows="7" class="<%= field %> font-mono text-xs" placeholder="PF3ABC12&#10;HAMS-LAP-00123&#10;5CG1234XYZ"></textarea>
+        <div class="mt-3 flex items-center gap-3">
+          <button type="button" @click="findCodes()" :disabled="!rc.codes.trim() || rc.finding" class="px-4 py-2 rounded-xl text-sm font-medium bg-white/10 hover:bg-white/15 text-white disabled:opacity-50 inline-flex items-center gap-2"><i data-lucide="search" class="w-4 h-4"></i><span x-text="rc.finding ? 'Finding…' : 'Find assets'"></span></button>
+          <span class="text-xs text-rose-300" x-text="rc.findError"></span>
+        </div>
+      </div>
+    </div>
+
+    <template x-if="rc.rows.length">
+      <div class="mt-6 grid xl:grid-cols-3 gap-6">
+        <div class="xl:col-span-2 bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
+          <div class="px-6 pt-5 pb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 class="font-heading font-semibold text-white">Assets to recycle</h2>
+            <div class="text-xs text-slate-400"><span x-text="picked().length"></span> selected · <span x-text="rc.rows.filter(r => r.problem).length"></span> can't be recycled</div>
+          </div>
+          <div class="overflow-x-auto max-h-[560px] overflow-y-auto"><table class="w-full min-w-[760px] text-sm">
+            <thead class="sticky top-0 bg-hams-card"><tr class="text-left text-xs text-slate-500 border-b border-white/5">
+              <th class="px-3 py-2 w-8"><input type="checkbox" checked @change="rc.rows.forEach(r => { if (!r.problem) r.pick = $event.target.checked })"></th>
+              <th class="px-3 py-2 font-medium">Code</th><th class="px-3 py-2 font-medium">Asset</th><th class="px-3 py-2 font-medium">Category</th>
+              <th class="px-3 py-2 font-medium">Purchased</th><th class="px-3 py-2 font-medium">Now</th>
+            </tr></thead>
+            <tbody>
+              <template x-for="(r, i) in rc.rows" :key="i">
+                <tr class="border-b border-white/5" :class="r.problem && 'opacity-70'">
+                  <td class="px-3 py-2"><input type="checkbox" x-model="r.pick" :disabled="!!r.problem"></td>
+                  <td class="px-3 py-2 font-mono text-xs text-slate-400" x-text="r.code"></td>
+                  <td class="px-3 py-2"><template x-if="r.asset"><a :href="url('/assets/' + r.asset.id)" class="text-white hover:underline" x-text="r.asset.asset_tag"></a></template><div class="text-xs text-slate-500" x-text="r.asset ? [r.asset.name, r.asset.serial_number].filter(Boolean).join(' · ') : ''"></div></td>
+                  <td class="px-3 py-2 text-slate-300" x-text="r.asset ? r.asset.category || '' : ''"></td>
+                  <td class="px-3 py-2 text-slate-300 whitespace-nowrap" x-text="r.asset ? r.asset.purchase_date || '' : ''"></td>
+                  <td class="px-3 py-2 text-xs"><span :class="r.problem ? 'text-rose-300' : 'text-slate-300'" x-text="problemText(r)"></span></td>
+                </tr>
+              </template>
+            </tbody>
+          </table></div>
+        </div>
+
+        <div class="<%= card %>">
+          <h2 class="font-heading font-semibold text-white mb-1">Recycle details</h2>
+          <p class="text-xs text-slate-500 mb-4" x-show="rc.doc" x-text="rc.doc ? 'Filled in from ' + rc.doc.file_name + '. Highlighted values: Claude was less sure.' : ''"></p>
+          <div class="space-y-3">
+            <div><label class="block text-[11px] text-slate-500 mb-1">Recycle date *</label><input type="date" x-model="rc.form.recycle_date" max="<%= today %>" class="<%= field %>" :class="rc.low.has('recycle_date') && 'ring-1 ring-amber-400/60 bg-amber-500/5'"></div>
+            <div><label class="block text-[11px] text-slate-500 mb-1">Recycling vendor *</label><input x-model="rc.form.vendor" class="<%= field %>" :class="rc.low.has('recycler') && 'ring-1 ring-amber-400/60 bg-amber-500/5'" placeholder="e.g. E-Waste Recyclers Pvt Ltd"></div>
+            <div><label class="block text-[11px] text-slate-500 mb-1">Certificate number</label><input x-model="rc.form.certificate_no" class="<%= field %>" :class="rc.low.has('certificate_number') && 'ring-1 ring-amber-400/60 bg-amber-500/5'"></div>
+            <div><label class="block text-[11px] text-slate-500 mb-1">Remarks</label><textarea x-model="rc.form.remarks" rows="3" class="<%= field %>"></textarea></div>
+          </div>
+          <template x-for="c in rc.checks" :key="c.message"><div class="mt-2 text-xs text-amber-300" x-text="c.message"></div></template>
+          <button type="button" @click="applyRecycle()" :disabled="rc.applying || !picked().length" class="mt-5 w-full px-5 py-2.5 rounded-xl text-sm font-medium bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 inline-flex items-center justify-center gap-2">
+            <i data-lucide="recycle" class="w-4 h-4"></i><span x-text="rc.applying ? 'Saving…' : 'Move ' + picked().length + ' asset(s) to Green Recycle'"></span>
+          </button>
+          <p class="mt-2 text-[11px] text-slate-500">Sets the status to Retired - Green Recycled and records the date, vendor, certificate and remarks on each asset, with a stock movement and a history entry.</p>
+          <div class="mt-3 text-sm text-rose-300" x-text="rc.applyError"></div>
+          <div class="mt-3 text-sm text-emerald-300" x-text="rc.done"></div>
+        </div>
+      </div>
+    </template>
+  </div>
+  <% } %>
+</div>
+
+<script>
+function bulkPage() {
+  const BASE = <%- safe(hams_url('/')) %>.replace(/\/$/, '');
+  const CSRF = <%- safe(csrf_token) %>;
+  const PRESET = <%- safe(preset) %>;
+  const PER = 100;
+  const PROBLEM = { not_found: 'Not in the inventory', repeat: 'Listed twice', deleted: 'Deleted asset', recycled: 'Already green recycled', assigned: 'Checked out: check it in first' };
+  async function call(path, body, isForm) {
+    let r;
+    try {
+      r = await fetch(BASE + path, isForm ? { method: 'POST', headers: { Accept: 'application/json' }, body }
+        : { method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: body === undefined ? undefined : JSON.stringify({ _csrf: CSRF, ...body }) });
+    } catch (e) { return { ok: false, j: { error: 'Could not reach the server.' } }; }
+    let j = {}; try { j = await r.json(); } catch (e) { j = { error: 'Unexpected response (HTTP ' + r.status + ').' }; }
+    if (j && j.error && typeof j.error === 'object') j.error = j.error.message;
+    return { ok: r.ok, j };
+  }
+  return {
+    tab: <%- safe(tab) %>,
+    csv: { file: null, busy: false, error: '', headers: [], mapping: {}, fields: {}, truncated: false, rows: [], filter: 'all', page: 1, editing: null, draft: {}, applying: false, progress: 0, result: null },
+    rc: { files: [], reading: false, readError: '', codes: '', finding: false, findError: '', rows: [], docs: [], doc: null, low: new Set(), checks: [],
+      form: { recycle_date: <%- safe(today) %>, vendor: '', certificate_no: '', remarks: '' }, applying: false, applyError: '', done: '' },
+    init() {
+      if (PRESET && PRESET.rows) { this.tab = 'recycle'; this.setRows(PRESET); this.rc.form.remarks = 'End of life (from Asset Aging)'; }
+      this.$watch('tab', () => this.icons());
+    },
+    icons() { this.$nextTick(() => window.lucide && window.lucide.createIcons()); },
+    url(p) { return BASE + p; },
+    go(t) { this.tab = t; history.replaceState(null, '', BASE + '/ai/bulk?tab=' + t); },
+
+    // ---------- CSV ----------
+    async preview() {
+      const fd = new FormData(); fd.append('_csrf', CSRF); fd.append('file', this.csv.file);
+      this.csv.busy = true; this.csv.error = '';
+      const { ok, j } = await call('/ai/bulk/preview', fd, true);
+      this.csv.busy = false;
+      if (!ok) { this.csv.error = j.error || 'Could not read the file.'; return; }
+      Object.assign(this.csv, { headers: j.headers, mapping: j.mapping, fields: j.fields, truncated: j.truncated, rows: j.rows.map(r => this.prep(r)), filter: 'all', page: 1, result: null });
+      this.icons();
+    },
+    prep(r) { return { ...r, include: r.action === 'create' || r.action === 'update', done: null }; },
+    resetCsv() { Object.assign(this.csv, { file: null, rows: [], headers: [], mapping: {}, result: null, error: '' }); this.icons(); },
+    chips() {
+      const n = a => this.csv.rows.filter(r => a === 'all' || r.action === a).length;
+      return [['all', 'All rows', n('all')], ['create', 'New', n('create')], ['update', 'Updates', n('update')], ['skip', 'No change', n('skip')], ['error', 'Need fixing', n('error')]];
+    },
+    filtered() { return this.csv.rows.filter(r => this.csv.filter === 'all' || r.action === this.csv.filter); },
+    pages() { return Math.max(1, Math.ceil(this.filtered().length / PER)); },
+    pageRows() { const s = (this.csv.page - 1) * PER; return this.filtered().slice(s, s + PER); },
+    chosen() { return this.csv.rows.filter(r => r.include && !r.done && (r.action === 'create' || r.action === 'update')); },
+    toggleAll(on) { for (const r of this.filtered()) if ((r.action === 'create' || r.action === 'update') && !r.done) r.include = on; },
+    pill(r) {
+      if (r.done) return r.done.ok ? ['bg-emerald-500/10 text-emerald-300', 'Saved'] : ['bg-rose-500/10 text-rose-300', 'Failed'];
+      return { create: ['bg-blue-500/10 text-blue-300', r.data.quantity > 1 ? 'Add ' + r.data.quantity + ' assets' : 'Add'], update: ['bg-violet-500/10 text-violet-300', 'Update'],
+        skip: ['bg-white/5 text-slate-400', 'No change'], error: ['bg-rose-500/10 text-rose-300', 'Fix first'] }[r.action];
+    },
+    edit(r) { this.csv.editing = r; this.csv.draft = { ...r.data }; },
+    async saveEdit() {
+      const r = this.csv.editing;
+      const data = {}; for (const [k, v] of Object.entries(this.csv.draft)) if (v !== '' && v !== null && v !== undefined) data[k] = v;
+      const { ok, j } = await call('/ai/bulk/check', { rows: [{ n: r.n, data }] });
+      if (!ok) return alert(j.error);
+      Object.assign(r, this.prep(j.rows[0]));
+      this.csv.editing = null; this.icons();
+    },
+    async applyCsv() {
+      const rows = this.chosen();
+      const units = rows.reduce((n, r) => n + (r.action === 'create' ? Number(r.data.quantity) || 1 : 0), 0);
+      const upd = rows.filter(r => r.action === 'update').length;
+      if (!confirm('Save now? ' + units + ' new asset(s) will be created and ' + upd + ' existing asset(s) updated.')) return;
+      this.csv.applying = true; this.csv.progress = 0;
+      const total = { created: 0, updated: 0, failed: 0 };
+      for (let i = 0; i < rows.length; i += 500) {
+        const part = rows.slice(i, i + 500);
+        const { ok, j } = await call('/ai/bulk/apply', { rows: part.map(r => ({ n: r.n, data: r.data })) });
+        if (!ok) { for (const r of part) r.done = { ok: false, error: j.error }; total.failed += part.length; continue; }
+        for (const res of j.results) { const r = part.find(x => x.n === res.n); if (r) { r.done = res; r.include = false; } }
+        total.created += j.created; total.updated += j.updated; total.failed += j.failed;
+        this.csv.progress = Math.round(Math.min(100, (i + 500) / rows.length * 100));
+      }
+      this.csv.applying = false; this.csv.result = total; this.icons();
+    },
+
+    // ---------- Green Recycle ----------
+    setRows(m) { this.rc.rows = (m.rows || []).map(r => ({ ...r, pick: !r.problem })); this.rc.done = ''; this.rc.applyError = ''; this.icons(); },
+    picked() { return this.rc.rows.filter(r => r.pick && r.asset && !r.problem); },
+    problemText(r) { return r.problem ? PROBLEM[r.problem] : (r.asset.assigned_name ? 'With ' + r.asset.assigned_name : (r.asset.label || r.asset.status) + (r.asset.location_name ? ' · ' + r.asset.location_name : '')); },
+    async findCodes() {
+      this.rc.finding = true; this.rc.findError = '';
+      const { ok, j } = await call('/ai/recycle/match', { codes: this.rc.codes });
+      this.rc.finding = false;
+      if (!ok) { this.rc.findError = j.error; return; }
+      if (!j.rows.length) { this.rc.findError = 'Nothing to look up.'; return; }
+      this.rc.doc = null; this.rc.low = new Set(); this.rc.checks = [];
+      this.setRows(j);
+    },
+    async readCert() {
+      const fd = new FormData(); fd.append('_csrf', CSRF); for (const f of this.rc.files) fd.append('files', f);
+      this.rc.reading = true; this.rc.readError = '';
+      const { ok, j } = await call('/ai/recycle/upload', fd, true);
+      if (!ok) { this.rc.reading = false; this.rc.readError = j.error || 'Upload failed.'; return; }
+      this.openBatch(j.batch);
+    },
+    async openBatch(batch) {
+      this.rc.reading = true; this.rc.readError = '';
+      for (let tries = 0; tries < 160; tries++) {
+        const { ok, j } = await call('/ai/recycle/batch/' + batch + '.json');
+        if (!ok) { this.rc.reading = false; this.rc.readError = j.error; return; }
+        if (!j.busy) {
+          this.rc.reading = false;
+          const st = { ready: 'ready', saved: 'already applied', failed: 'could not be read', discarded: 'discarded' };
+          this.rc.docs = j.files.map(f => ({ ...f, statusText: st[f.status] || f.status }));
+          const first = this.rc.docs.find(f => f.status === 'ready') || this.rc.docs.find(f => f.status === 'saved');
+          if (first) this.useDoc(first); else this.rc.readError = (j.files[0] && j.files[0].error) || 'No certificate could be read.';
+          return;
+        }
+        await new Promise(res => setTimeout(res, 2500));
+      }
+      this.rc.reading = false; this.rc.readError = 'Still reading: try opening it again in a minute.';
+    },
+    useDoc(d) {
+      if (d.status === 'failed') { this.rc.readError = d.error; return; }
+      this.rc.doc = d;
+      const c = (d.extracted && d.extracted.certificates && d.extracted.certificates[0]) || null;
+      const v = k => (c && c[k] && c[k].value) || '';
+      this.rc.low = new Set(c ? c.low || [] : []);
+      this.rc.checks = (c ? c.checks || [] : []).concat(d.extracted && d.extracted.notes ? [{ level: 'info', message: 'Claude: ' + d.extracted.notes }] : []);
+      Object.assign(this.rc.form, { recycle_date: v('recycle_date') || this.rc.form.recycle_date, vendor: v('recycler'), certificate_no: v('certificate_number'),
+        remarks: v('reference_number') ? 'Reference ' + v('reference_number') : this.rc.form.remarks });
+      this.setRows(d.matches || { rows: [] });
+      if (d.status === 'saved') this.rc.done = 'This certificate was already applied.';
+    },
+    async applyRecycle() {
+      const ids = this.picked().map(r => r.asset.id);
+      if (!confirm('Move ' + ids.length + ' asset(s) to Green Recycle (' + (this.rc.form.vendor || 'no vendor') + ', ' + this.rc.form.recycle_date + ')?')) return;
+      this.rc.applying = true; this.rc.applyError = ''; this.rc.done = '';
+      const { ok, j } = await call('/ai/recycle/apply', { asset_ids: ids, ...this.rc.form, document_id: this.rc.doc ? this.rc.doc.id : null });
+      this.rc.applying = false;
+      if (!ok) { this.rc.applyError = j.error; return; }
+      for (const r of this.picked()) { r.problem = 'recycled'; r.pick = false; }
+      this.rc.done = j.recycled + ' asset(s) moved to Green Recycle and logged.';
+    }
+  };
+}
+</script>
