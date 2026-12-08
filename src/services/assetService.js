@@ -575,8 +575,18 @@ async function checkoutAsset(id, data, user) {
     );
     if (!current) throw new HttpError('Asset not found.', 404);
     if (current.assigned_to) throw new HttpError('Asset is already assigned.', 422);
+    // Faulty, Under Repair and Repaired assets (Faulty & Repairs) never go to a new joinee; anyone else
+    // only once the warning is confirmed. A scrapped one not at all.
+    const condition = await require('./repairs/repo').conditionOf(t, id);
+    const conditionLabel = { faulty: 'Faulty', under_repair: 'Under Repair', repaired: 'Repaired' }[condition];
+    if (condition === 'scrapped') throw new HttpError('This asset is scrapped and can\'t be assigned.', 409);
+    const acknowledged = conditionLabel && ['1', 'true', 'on', true].includes(data.condition_ack);
+    if (conditionLabel && data.for_new_joinee) throw new HttpError(`This laptop is ${conditionLabel}: it can't go to a new joinee.`, 409);
+    if (conditionLabel && !acknowledged) {
+      throw new HttpError(`This asset is ${conditionLabel}. Confirm the warning to assign it anyway (as a replacement or for temporary use; never to a new joinee).`, 409);
+    }
     const currentStatus = String(current.status_label_name || current.status || '').toLowerCase();
-    if (!['available', 'in stock', 'ready to deploy', 'ready'].includes(currentStatus)) {
+    if (!acknowledged && !['available', 'in stock', 'ready to deploy', 'ready'].includes(currentStatus)) {
       throw new HttpError('Only available assets can be checked out.', 422);
     }
     const userId = parseInt(data.user_id, 10);
@@ -619,12 +629,20 @@ async function checkinAsset(id, data, user) {
     const condition = String(data.checkin_condition || 'good').trim().toLowerCase();
     const needsRepair = ['repair', 'needs repair', 'under_repair'].includes(condition);
     const isDamaged = ['damaged', 'broken'].includes(condition);
+    // Returned to IT to be formatted / prepared first: not allocatable until marked prepared
+    // (assetLifecycleService.prepareAsset).
+    const needsPreparation = ['needs_preparation', 'prepare', 'format'].includes(condition);
 
     let status = 'available';
     let statusLabel = await statusLabelIdAny(['In Stock', 'Ready to Deploy'], t);
     let movementType = 'returned';
     let effectiveStatus = 'available';
-    if (needsRepair) {
+    if (needsPreparation) {
+      status = 'returned';
+      statusLabel = await statusLabelId('Pending Preparation', t);
+      movementType = 'returned_for_preparation';
+      effectiveStatus = 'returned';
+    } else if (needsRepair) {
       status = 'repair';
       statusLabel = await statusLabelId('In Repair', t);
       movementType = 'repair_sent';
@@ -653,15 +671,18 @@ async function checkinAsset(id, data, user) {
     );
     await ledger.record({
       module_key: 'assets', item_id: id, movement_type: movementType,
-      direction: status === 'available' ? 'in' : 'out', quantity: 1,
+      direction: status === 'available' || needsPreparation ? 'in' : 'out', quantity: 1,
       to_location_id: current.location_id, holder_user_id: current.assigned_to,
       related_assignment_id: assignmentId, effective_status: effectiveStatus,
-      reason: status === 'available' ? 'Asset return' : 'Return requires non-available handling',
+      reason: status === 'available' ? 'Asset return' : needsPreparation ? 'Returned to IT for formatting / preparation'
+        : 'Return requires non-available handling',
       reference: assignmentId ? `Assignment #${assignmentId}` : null,
       notes: data.checkin_notes || null, created_by: actorId
     }, t);
   });
   await audit.log(actorId, 'ASSET_CHECKED_IN', `Asset #${id} checked in.`);
+  // Returned as Damaged / Needs repair: recorded in Faulty & Repairs too (never fails the check-in).
+  await Promise.resolve().then(() => require('./repairs').fromCheckin(id, data.checkin_condition, data.checkin_notes, user)).catch(() => {});
   cache.del('hams_dashboard_metrics');
   automation.assetEvent('asset.checked_in', id, {
     actor: user ? user.name : null, previous_holder_id: previousHolderId, condition: data.checkin_condition || 'good'

@@ -31,12 +31,9 @@ storage/intune-backup/
 *.zip
 ~$*
 .claude/
+.vscode/
 
+!database-dump/it_hams_v3.sql
 
-# public copy: never the database dump, pages rendered from live data, submission documents or real names
-database-dump/
-05_Output_Artifacts/rendered-pages/
-*.pptx
-*.docx
-00_SUBMISSION_INDEX.txt
-04_Sample_Data_Pack/Software_Asset_Synthetic_1000_enhanced.csv
+# private PostgreSQL server for local runs (contains a copy of the company data)
+/local-postgres/

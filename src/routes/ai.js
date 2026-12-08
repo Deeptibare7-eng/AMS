@@ -62,6 +62,11 @@ router.get('/settings/ai', authRequired, perm('settings.manage'), mod('settings'
         data.agentsInfo = { ...(await runTrace.stats()), briefing: await runTrace.latest('fleet.review'), weights: (await require('../ai/orchestrator/weights').load()).weights };
       }
     }
+    const claude = require('../ai/llm/claude');
+    data.claude = { configured: claude.configured(), cfg: await claude.config(), MODELS: claude.MODELS, EFFORTS: claude.EFFORTS,
+      stats: await require('../ai/automation/invoices').stats(), pendingIssues: await require('../services/repairs/issues').pendingCount() };
+    // Phase 5: API connection, feature switches, thresholds and the usage log (null: the page says it could not load them).
+    data.panel = await require('../ai/settingsPanel').load({ usageDays: req.query.usage_days }).catch(() => null);
     res.renderPage('settings/ai', data);
   } catch (err) { next(err); }
 });

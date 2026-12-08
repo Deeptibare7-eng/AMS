@@ -1,0 +1,88 @@
+<%# AI Phase 4: the weekly AI Insights card on the AI Dashboard. Loads by itself (/ai/insights.json); Refresh counts again and rewrites this week's summary. %>
+<div class="mb-6 bg-hams-card border border-violet-500/20 rounded-3xl p-6" x-data="weeklyInsights()" x-init="load()">
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div>
+      <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="calendar-range" class="w-4 h-4 text-violet-300"></i>This week's insights</h2>
+      <p class="text-xs text-slate-500 mt-0.5" x-show="c" x-cloak x-text="c ? 'Week of ' + c.week_start + ' · ' + (c.source === 'ai' ? 'written by ' + c.model : 'plain summary (AI was off)') + ' · counted ' + c.created_at + (c.by ? ' for ' + c.by : ' by the Monday job') : ''"></p>
+      <p class="text-xs text-slate-500 mt-0.5" x-show="!c && !loading" x-cloak>Idle stock, repair trends, assets due for refresh and data-quality issues, summed up once a week.</p>
+    </div>
+    <% if (canEdit || canCreate) { %>
+    <button type="button" @click="refresh()" :disabled="busy || loading" class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200 disabled:opacity-50 inline-flex items-center gap-2">
+      <i data-lucide="loader-circle" class="w-4 h-4 animate-spin" x-show="busy" x-cloak></i><i data-lucide="refresh-cw" class="w-4 h-4" x-show="!busy"></i><span x-text="busy ? 'Counting…' : (c ? 'Refresh' : 'Count now')"></span>
+    </button>
+    <% } %>
+  </div>
+
+  <div x-show="loading" class="mt-4 text-sm text-slate-400 flex items-center gap-2"><i data-lucide="loader-circle" class="w-4 h-4 animate-spin"></i>Loading…</div>
+  <p class="mt-3 text-sm text-rose-300" x-show="err" x-cloak x-text="err"></p>
+  <p class="mt-3 text-xs text-amber-300/80" x-show="note" x-cloak x-text="note"></p>
+
+  <div x-show="!loading && !c && !err" x-cloak class="mt-4 text-sm text-slate-500">No insights yet: they are counted every Monday morning<% if (canEdit || canCreate) { %>, or press Count now<% } %>.</div>
+
+  <template x-if="c">
+    <div class="mt-4">
+      <div class="text-white font-medium mb-2" x-text="c.headline"></div>
+      <ul class="space-y-2 text-sm text-slate-200">
+        <template x-for="(l, i) in c.bullets" :key="i"><li class="flex gap-2"><span class="text-violet-300 mt-0.5">•</span><span x-text="l"></span></li></template>
+      </ul>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mt-5 text-xs" x-show="c.figures">
+        <a href="<%= hams_url('/new-joinees') %>" class="rounded-2xl bg-white/[0.03] border border-white/5 p-3 hover:border-white/10">
+          <div class="text-slate-500">Idle stock</div>
+          <div class="text-lg font-semibold text-white" x-text="num(f('idle.idle'))"></div>
+          <div class="text-slate-500" x-text="f('idle.value') ? 'about ₹' + num(f('idle.value')) : ''"></div>
+        </a>
+        <a href="<%= hams_url('/repairs/jobs') %>" class="rounded-2xl bg-white/[0.03] border border-white/5 p-3 hover:border-white/10">
+          <div class="text-slate-500">Faults this week</div>
+          <div class="text-lg font-semibold text-white"><span x-text="num(f('repairs.faults_7d'))"></span> <span class="text-xs font-normal" :class="trendClass()" x-text="trend()"></span></div>
+          <div class="text-slate-500" x-text="'repair cost 30 days ₹' + num(f('repairs.cost_30d'))"></div>
+        </a>
+        <a href="<%= hams_url('/ai/alerts') %>" class="rounded-2xl bg-white/[0.03] border border-white/5 p-3 hover:border-white/10">
+          <div class="text-slate-500">Due for refresh</div>
+          <div class="text-lg font-semibold text-white" x-text="num(f('refresh.past_age'))"></div>
+          <div class="text-slate-500" x-text="'+' + num(f('refresh.due_12m')) + ' within 12 months'"></div>
+        </a>
+        <a href="<%= hams_url('/ai/data-quality') %>" class="rounded-2xl bg-white/[0.03] border border-white/5 p-3 hover:border-white/10">
+          <div class="text-slate-500">Data-quality issues</div>
+          <div class="text-lg font-semibold text-white" x-text="num(dq())"></div>
+          <div class="text-slate-500">duplicates, missing tags, names, dates</div>
+        </a>
+      </div>
+    </div>
+  </template>
+</div>
+<script>
+  function weeklyInsights() {
+    return {
+      c: null, prev: null, loading: true, busy: false, err: '', note: '',
+      f(path) { let v = this.c && this.c.figures; for (const k of path.split('.')) v = v && v[k]; return v; },
+      num(v) { return Number(v || 0).toLocaleString('en-IN'); },
+      dq() { const q = this.f('data_quality') || {}; return (q.duplicate_serial_groups || 0) + (q.missing_service_tags || 0) + (q.model_name_variants || 0) + (q.odd_dates || 0); },
+      trend() { const a = this.f('repairs.faults_7d'), b = this.f('repairs.faults_weekly_avg_prev'); if (a == null || b == null) return ''; return a > b ? '▲ vs avg ' + b : a < b ? '▼ vs avg ' + b : '= avg'; },
+      trendClass() { const a = this.f('repairs.faults_7d'), b = this.f('repairs.faults_weekly_avg_prev'); return a > b ? 'text-rose-300' : 'text-emerald-300'; },
+      show(j) { this.c = j.current; this.prev = j.previous; this.note = j.installed === false ? 'Weekly insights need the Phase 4 database update (node bin/hams-cli.js migrate).' : (j.stale && j.current ? 'These are last week\'s: this week\'s are counted on Monday morning.' : ''); },
+      async load() {
+        this.loading = true; this.err = '';
+        try {
+          const r = await fetch('<%= hams_url('/ai/insights.json') %>', { headers: { Accept: 'application/json' } });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || 'Insights could not be loaded.');
+          this.show(j);
+        } catch (e) { this.err = e.message; }
+        this.loading = false;
+        this.$nextTick(() => window.lucide && window.lucide.createIcons());
+      },
+      async refresh() {
+        this.busy = true; this.err = '';
+        try {
+          const r = await fetch('<%= hams_url('/ai/insights/refresh') %>', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ _csrf: '<%= csrf_token %>' }) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || 'Insights could not be counted.');
+          this.show(j);
+          if (j.ai_error) this.note = 'AI unavailable (' + j.ai_error + '): the plain summary is shown.';
+        } catch (e) { this.err = e.message; }
+        this.busy = false;
+        this.$nextTick(() => window.lucide && window.lucide.createIcons());
+      }
+    };
+  }
+</script>

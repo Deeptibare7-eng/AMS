@@ -1,0 +1,131 @@
+<%# Recommended Assets (AI Phase 2): the laptops a joinee may get from their site's stock, ranked by role
+    fit, oldest stock first, condition and warranty, then same office; each with a one-line reason (the
+    AI's when it is on, else the rule-based one) and one-click Assign through the existing approval.
+    Opened by $dispatch('open-recommend', { id }). canImport = may allocate (assets.checkout). %>
+<div x-data="njRecommend()" @open-recommend.window="open($event.detail.id)">
+  <div x-show="show" x-cloak class="fixed inset-0 z-[90] flex items-start justify-center px-4 py-8 overflow-y-auto" @keydown.escape.window="show = false">
+    <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="show = false"></div>
+    <div class="relative bg-hams-card border border-white/10 rounded-3xl p-6 w-full max-w-4xl">
+      <div class="flex items-start justify-between gap-4 mb-1">
+        <div class="min-w-0">
+          <h3 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-300"></i>Recommended laptops</h3>
+          <p class="text-xs text-slate-500 mt-0.5" x-text="r ? r.joinee.name + ' · ' + r.joinee.designation + ' (' + r.joinee.rule + ') · ' + (r.joinee.location_name || 'no location') + (r.joinee.site ? ' · ' + r.joinee.site + ' stock' : '') : ''"></p>
+        </div>
+        <button type="button" @click="show = false" class="p-1.5 rounded-lg hover:bg-white/5 text-slate-400" aria-label="Close"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div x-show="loading" class="py-10 text-sm text-slate-500 flex items-center justify-center gap-2"><i data-lucide="loader-circle" class="w-4 h-4 animate-spin"></i>Ranking the laptops in stock…</div>
+      <div x-show="error && !loading" x-cloak class="mt-4 px-4 py-3 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-sm text-rose-200" x-text="error"></div>
+
+      <template x-if="r && !loading && !error">
+        <div>
+          <p class="text-xs text-slate-400 mt-3" x-show="r.total">Ranked by role fit, then the oldest stock first, then condition and warranty, then laptops bought for the same office.
+            <span class="text-slate-500" x-text="r.total + ' usable laptop' + (r.total === 1 ? '' : 's') + ' in ' + r.joinee.site + ' stock.'"></span></p>
+          <div class="mt-2 text-[11px]" x-show="r.total">
+            <span x-show="r.ai.ready && aiBusy" class="text-violet-300 inline-flex items-center gap-1"><i data-lucide="loader-circle" class="w-3 h-3 animate-spin"></i>The AI is writing the reasons…</span>
+            <span x-show="r.ai.ready && !aiBusy && aiDone" class="text-violet-300 inline-flex items-center gap-1"><i data-lucide="sparkles" class="w-3 h-3"></i>Reasons written by the AI from the facts shown; the order is set by the rules above.</span>
+            <span x-show="r.ai.ready && !aiBusy && aiError" class="text-amber-300" x-text="'AI reasons not available: ' + aiError.replace(/[.\s]+$/, '') + '. Showing the rule-based reasons.'"></span>
+            <span x-show="!r.ai.ready" class="text-amber-300" x-text="(r.ai.reason || 'The AI is off.') + ' Showing the rule-based reasons.'"></span>
+          </div>
+
+          <template x-if="!r.items.length">
+            <div class="mt-5 px-4 py-6 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-sm text-amber-200" x-text="r.joinee.site ? 'No usable laptop left in ' + r.joinee.site + ' stock (returned-to-client, reserved, faulty, under repair, old and Poor-health laptops are not offered, nor laptops drafted for other joinees).' : (r.joinee.location_name || 'This location') + ' has no stock site, so no laptop can be offered.'"></div>
+          </template>
+
+          <div class="mt-4 space-y-3">
+            <template x-for="it in r.items" :key="it.id">
+              <div class="rounded-2xl border p-4" :class="it.current_draft ? 'border-blue-500/30 bg-blue-500/[0.04]' : 'border-white/5 bg-white/[0.02]'">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="flex items-start gap-3 min-w-0">
+                    <span class="w-8 h-8 shrink-0 rounded-xl bg-white/5 text-slate-200 text-sm font-semibold flex items-center justify-center" x-text="it.rank"></span>
+                    <div class="min-w-0">
+                      <div class="text-white font-medium break-words"><span x-text="it.model"></span> <a :href="assetUrl(it.id)" target="_blank" class="text-xs font-mono text-blue-400 hover:underline ml-1" x-text="it.asset_tag"></a></div>
+                      <div class="text-xs text-slate-400 mt-0.5">Service tag <span class="font-mono text-slate-300" x-text="it.service_tag || 'not recorded'"></span></div>
+                      <div class="flex flex-wrap gap-1.5 mt-1.5 text-[11px]">
+                        <span class="px-2 py-0.5 rounded-lg" :class="['bg-emerald-500/10 text-emerald-300', 'bg-blue-500/10 text-blue-300', 'bg-amber-500/10 text-amber-300', 'bg-rose-500/10 text-rose-300'][it.fit.tier]" x-text="it.fit.label"></span>
+                        <span class="px-2 py-0.5 rounded-lg" :class="it.grade === 'good' ? 'bg-emerald-500/10 text-emerald-300' : 'bg-amber-500/10 text-amber-300'" x-text="it.grade_label + ': ' + it.cpu + (it.ram_gb ? ', ' + it.ram_gb + ' GB' : '')"></span>
+                        <span x-show="it.health_label" class="px-2 py-0.5 rounded-lg bg-white/5 text-slate-300" x-text="'Health: ' + it.health_label"></span>
+                        <span x-show="it.same_location" class="px-2 py-0.5 rounded-lg bg-white/5 text-slate-300">Bought for this office</span>
+                        <span x-show="it.current_draft" class="px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-300">Current draft</span>
+                      </div>
+                    </div>
+                  </div>
+                  <% if (canImport) { %>
+                  <form method="POST" :action="njUrl + r.joinee.id + '/recommendations/assign'" @submit="if (!confirm('Allocate ' + it.model + ' (' + it.asset_tag + ') to ' + r.joinee.name + '?' + (kitHeadphones() ? ' The drafted headphones go with it.' : ' No headphones are drafted (laptop only).') + ' This finalizes the assignment and emails the joinee.')) $event.preventDefault()">
+                    <%- csrf_field %>
+                    <input type="hidden" name="asset_id" :value="it.id"><input type="hidden" name="version" :value="r.joinee.version"><input type="hidden" name="rank" :value="it.rank">
+                    <button type="submit" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium inline-flex items-center gap-1.5"><i data-lucide="check" class="w-3.5 h-3.5"></i>Assign</button>
+                  </form>
+                  <% } %>
+                </div>
+                <dl class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs mt-3">
+                  <div><dt class="text-slate-500">Purchase date</dt><dd class="text-slate-200" x-text="it.purchase_date || '—'"></dd></div>
+                  <div><dt class="text-slate-500">In stock</dt><dd class="text-slate-200"><span x-text="it.days_in_stock + ' days'"></span> <span class="text-slate-500" :title="'Since ' + it.in_stock_since + ': ' + it.in_stock_from" x-text="'since ' + it.in_stock_since + (it.in_stock_from === 'added to the register' ? ' (register date)' : '')"></span></dd></div>
+                  <div><dt class="text-slate-500">Warranty</dt><dd :class="it.warranty_days !== null && it.warranty_days < 0 ? 'text-amber-300' : 'text-slate-200'" x-text="it.warranty_text"></dd></div>
+                  <div><dt class="text-slate-500">Bought for</dt><dd class="text-slate-200 truncate" x-text="it.location_name || '—'"></dd></div>
+                </dl>
+                <p class="mt-3 text-xs flex items-start gap-1.5" :class="reasons[it.id] ? 'text-violet-200' : 'text-slate-400'">
+                  <i :data-lucide="reasons[it.id] ? 'sparkles' : 'list-checks'" class="w-3.5 h-3.5 mt-0.5 shrink-0"></i><span x-text="reasons[it.id] || it.reason"></span>
+                </p>
+              </div>
+            </template>
+          </div>
+          <div class="mt-3 flex justify-center" x-show="r.items.length && r.items.length < r.total">
+            <button type="button" @click="more()" class="text-xs text-blue-400 hover:underline">Show 5 more</button>
+          </div>
+
+          <div class="mt-5 rounded-2xl border border-white/5 p-4" x-show="r.kit">
+            <div class="text-sm text-white font-medium flex items-center gap-2 mb-2"><i data-lucide="package-check" class="w-4 h-4 text-slate-400"></i>Onboarding kit</div>
+            <ul class="text-xs text-slate-300 space-y-1">
+              <li class="flex gap-2"><i data-lucide="laptop" class="w-3.5 h-3.5 text-slate-500 mt-0.5"></i><span x-text="r.items.length ? 'Laptop: the one you assign above (top pick ' + r.items[0].model + ', ' + r.items[0].asset_tag + ')' : 'Laptop: none available'"></span></li>
+              <li class="flex gap-2"><i data-lucide="headphones" class="w-3.5 h-3.5 text-slate-500 mt-0.5"></i><span x-text="kitHeadphones() ? 'Headphones: ' + kitHeadphones() + ' (drafted, allocated with the laptop)' : 'Headphones: none drafted' + (r.kit && r.kit.headphones_in_stock ? ' (' + r.kit.headphones_in_stock + ' in stock: pick them under Edit)' : ' and none in stock at this office')"></span></li>
+              <li class="flex gap-2"><i data-lucide="boxes" class="w-3.5 h-3.5 text-slate-500 mt-0.5"></i><span x-text="r.kit && r.kit.accessories.length ? 'Also in stock at this office: ' + r.kit.accessories.map(a => a.name + ' (' + a.available + ')').join(', ') + '. Issue them from Accessories if the joinee needs them.' : 'No other accessories recorded in stock at this office.'"></span></li>
+            </ul>
+          </div>
+        </div>
+      </template>
+    </div>
+  </div>
+</div>
+<script>
+function njRecommend() {
+  const BASE = <%- safeJson(hams_url('/')) %>.replace(/\/$/, '');
+  return {
+    show: false, loading: false, error: '', r: null, id: null, limit: 5,
+    reasons: {}, aiBusy: false, aiDone: false, aiError: '',
+    njUrl: BASE + '/new-joinees/',
+    assetUrl(id) { return BASE + '/assets/' + id; },
+    kitHeadphones() { return this.r && this.r.kit ? this.r.kit.headphones : null; },
+    async open(id) {
+      this.show = true; this.id = id; this.limit = 5; this.reasons = {}; this.aiDone = false; this.aiError = '';
+      await this.load();
+      if (this.r && this.r.ai.ready && this.r.items.length) this.loadReasons();
+    },
+    async load() {
+      this.loading = true; this.error = '';
+      try {
+        const res = await fetch(this.njUrl + this.id + '/recommendations?limit=' + this.limit, { headers: { Accept: 'application/json' } });
+        const j = await res.json().catch(() => ({ error: 'Unexpected response (HTTP ' + res.status + ').' }));
+        if (!res.ok) throw new Error(j.error || 'Could not rank the laptops.');
+        this.r = j;
+      } catch (e) { this.error = e.message; this.r = null; }
+      this.loading = false;
+      this.$nextTick(() => window.lucide && window.lucide.createIcons());
+    },
+    async more() { this.limit += 5; await this.load(); },
+    async loadReasons() {
+      this.aiBusy = true; this.aiError = '';
+      const id = this.id;
+      try {
+        const res = await fetch(this.njUrl + id + '/recommendations/reasons', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ _csrf: <%- safeJson(csrf_token) %> }) });
+        const j = await res.json().catch(() => ({ error: 'unexpected response' }));
+        if (!res.ok) throw new Error(j.error || 'request failed');
+        if (this.id === id) { this.reasons = j.reasons || {}; this.aiDone = Object.keys(this.reasons).length > 0; if (!j.ready) this.aiError = j.reason || 'switched off'; }
+      } catch (e) { if (this.id === id) this.aiError = e.message; }
+      this.aiBusy = false;
+      this.$nextTick(() => window.lucide && window.lucide.createIcons());
+    }
+  };
+}
+</script>

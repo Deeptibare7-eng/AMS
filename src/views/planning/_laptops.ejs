@@ -1,0 +1,756 @@
+  <!-- ===================== LAPTOP INVENTORY ===================== -->
+  <!-- Own component (laptopInventory below); loads on first open. Reads the parent's tab, fmt, inr, kindClass, kindLabel. -->
+  <section x-show="tab === 'laptop-predictions'" x-cloak class="space-y-4" x-data="laptopInventory()"
+           x-init="$watch('tab', function(v) { if (v === 'laptop-predictions') ltOpen(); }); if (tab === 'laptop-predictions') ltOpen();">
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <h2 class="text-lg font-semibold text-white">Laptop inventory analysis &amp; planning</h2>
+          <p class="text-sm text-slate-400 break-words">Every active laptop in the Hardware register (the imported Asset Data Excel), by location, brand, model and condition, with the laptops needed for the next joiners. Retired laptops are not counted.</p>
+          <p class="text-xs text-slate-500 mt-1" x-show="lt.data" x-text="ltSourceNote()"></p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" @click="ltLoad(true)" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-sm"><i data-lucide="refresh-cw" class="w-4 h-4"></i> Refresh</button>
+          <button type="button" @click="ltExport()" :disabled="!lt.data" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-sm disabled:opacity-40"><i data-lucide="file-spreadsheet" class="w-4 h-4"></i> Export CSV</button>
+        </div>
+      </div>
+      <details class="mt-3 text-xs text-slate-400">
+        <summary class="cursor-pointer text-slate-300">How the figures are worked out</summary>
+        <ul class="mt-2 space-y-1 list-disc pl-5 break-words">
+          <li><b class="text-slate-300">Location</b>: allocated laptops count at their Asset Location; in-stock laptops at the stock site written in Machine Name (e.g. "BL IT Stock" = Bangalore). Sites are grouped into the planning cities set in Assumptions (Mumbai = Powai + Mindspace, Pune = EON + Qubix); other sites keep their own name.</li>
+          <li><b class="text-slate-300">Assigned</b>: allocated to an employee. <b class="text-slate-300">In stock</b>: not allocated (register status "In Repository").</li>
+          <li><b class="text-slate-300">Available</b>: in stock <i>and</i> fit to issue, with the same rule as the plan: at a known stock site, not reserved for a client / project, no fault noted, not old / low spec, in warranty, not drafted for a joinee.</li>
+          <li><b class="text-slate-300">Condition</b>: <i>Under Repair</i> = an open repair record or "repair" in Machine Name / Remarks; <i>Damaged</i> = a fault noted (not working, faulty, broken, damaged …); otherwise the register quality grade: <i>Good</i> = up to 4 years old with 16 GB+ RAM, <i>Average</i> = up to 6 years with 8 GB+, <i>Poor</i> = older or less RAM.</li>
+          <li><b class="text-slate-300">Future requirement</b>: the Asset Planning forecast for the next <span x-text="(ltPlan().horizon_months || 3)"></span> forecast months (projected joiners × laptops per joiner learned from the register, plus <span x-text="(ltPlan().safety_stock_pct ?? 10) + '%'"></span> safety stock), after moving spare stock between cities.</li>
+        </ul>
+      </details>
+    </div>
+
+    <div x-show="lt.busy" x-cloak class="text-sm text-slate-400 flex items-center gap-2"><span class="inline-block w-3 h-3 rounded-full bg-blue-400 animate-pulse"></span><span>Counting laptops in the register…</span></div>
+    <div x-show="lt.error" x-cloak class="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 text-sm text-amber-200" x-text="lt.error"></div>
+
+    <template x-if="lt.data">
+      <div class="space-y-4">
+        <!-- filters -->
+        <div class="bg-white/5 border border-white/5 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-sm">
+          <template x-for="fd in ltFilterDefs()" :key="fd.key">
+            <div class="relative min-w-0" x-data="{ open: false, q: '' }" @click.outside="open = false">
+              <span class="text-xs text-slate-400 uppercase tracking-wider" x-text="fd.label"></span>
+              <button type="button" @click="open = !open" class="mt-1 w-full rounded-xl px-3 py-2 text-left flex items-center justify-between gap-2" style="background: var(--hams-bg); border: 1px solid var(--hams-border)">
+                <span class="truncate" x-text="ltPick(fd)"></span><i data-lucide="chevron-down" class="w-4 h-4 text-slate-500 shrink-0"></i></button>
+              <div x-show="open" x-cloak class="absolute z-30 mt-1 w-full min-w-[16rem] max-h-72 overflow-y-auto bg-hams-card border border-white/10 rounded-xl p-2 shadow-xl">
+                <input x-show="fd.search" type="search" x-model="q" placeholder="Search…" class="w-full mb-1 rounded-lg px-2 py-1 text-sm" style="background: var(--hams-bg); border: 1px solid var(--hams-border)">
+                <div class="flex justify-between px-1 pb-1 mb-1 border-b border-white/5 text-[11px]">
+                  <button type="button" class="text-blue-400 hover:underline" @click="ltSelectAll(fd, q)">Select all</button>
+                  <button type="button" class="text-slate-400 hover:underline" @click="lf[fd.key] = []; ltChanged()">Clear</button></div>
+                <template x-for="o in ltOptions(fd, q)" :key="o.v">
+                  <label class="flex items-center gap-2 px-1 py-1 rounded-lg hover:bg-white/5 cursor-pointer text-sm text-slate-300">
+                    <input type="checkbox" :value="o.v" x-model="lf[fd.key]" @change="ltChanged()">
+                    <span class="min-w-0 flex-1 truncate" x-text="o.l" :title="o.l"></span><span class="text-[11px] text-slate-500" x-text="fmt(o.n)"></span></label>
+                </template>
+                <p x-show="!ltOptions(fd, q).length" class="px-1 py-2 text-xs text-slate-500">Nothing matches.</p>
+              </div>
+            </div>
+          </template>
+          <div class="flex items-end"><button type="button" @click="lf = { location: [], brand: [], model: [], condition: [] }; ltChanged()" class="w-full px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300">Clear filters</button></div>
+          <p class="sm:col-span-2 lg:col-span-5 text-xs text-slate-500">No selection = all. Filters combine (location AND brand AND model AND condition); the model list follows the brands picked.</p>
+        </div>
+
+        <!-- KPI cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4">
+          <template x-for="c in ltCards()" :key="c.label">
+            <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0 h-full flex flex-col">
+              <div class="flex items-start justify-between gap-2 mb-2">
+                <p class="text-xs text-slate-400 uppercase tracking-wider min-w-0 break-words" x-text="c.label"></p>
+                <span class="px-2 py-0.5 rounded-full border text-[10px] whitespace-nowrap" :class="kindClass(c.kind)" x-text="kindLabel(c.kind)"></span>
+              </div>
+              <p class="text-2xl font-heading font-semibold break-words" :class="c.tone || 'text-white'" x-text="c.value"></p>
+              <p class="text-xs text-slate-500 mt-1 break-words" x-text="c.sub"></p>
+            </div>
+          </template>
+        </div>
+
+        <!-- predictive analysis for the selection (server: /planning/api/laptop-predictions/predict) -->
+        <div class="bg-white/5 border border-blue-500/20 rounded-2xl p-5 min-w-0 space-y-4">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <h2 class="text-lg font-semibold text-white break-words">Predictive analysis: <span class="text-blue-300" x-text="lt.pred ? lt.pred.label : '…'"></span></h2>
+              <p class="text-xs text-slate-400">Updates with the filters above. Pick a model, brand, location or condition to see its outlook for the next 12 months.</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <span x-show="lt.predBusy" x-cloak class="text-xs text-slate-400 flex items-center gap-1.5"><span class="inline-block w-2.5 h-2.5 rounded-full bg-blue-400 animate-pulse"></span>Predicting…</span>
+              <span class="px-2 py-0.5 rounded-full border text-[10px]" :class="kindClass('predicted')">Predicted</span>
+            </div>
+          </div>
+          <div x-show="lt.predError" x-cloak class="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 text-sm text-amber-200" x-text="lt.predError"></div>
+
+          <template x-if="lt.pred">
+            <div class="space-y-4" :class="lt.predBusy ? 'opacity-60' : ''">
+              <!-- headline numbers -->
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-3">
+                <template x-for="c in ltPredCards()" :key="c.label">
+                  <div class="rounded-xl border border-white/5 bg-white/5 p-4 min-w-0">
+                    <p class="text-[11px] text-slate-400 uppercase tracking-wider break-words" x-text="c.label"></p>
+                    <p class="text-xl font-heading font-semibold mt-1 break-words" :class="c.tone || 'text-white'" x-text="c.value"></p>
+                    <p class="text-xs text-slate-500 mt-0.5 break-words" x-text="c.sub"></p>
+                  </div>
+                </template>
+              </div>
+
+              <!-- plain-language predictions -->
+              <div class="grid lg:grid-cols-2 gap-3">
+                <template x-for="(i, ix) in lt.pred.insights" :key="ix">
+                  <div class="rounded-xl border p-3 min-w-0" :class="ltSevClass(i.severity)">
+                    <p class="text-sm font-medium text-white break-words" x-text="i.title"></p>
+                    <p class="text-xs text-slate-300/80 mt-1 break-words" x-text="i.detail"></p>
+                  </div>
+                </template>
+              </div>
+
+              <div class="grid lg:grid-cols-2 gap-4">
+                <div class="rounded-xl border border-white/5 p-4 min-w-0">
+                  <h3 class="font-semibold text-white">Condition outlook (next 12 months)</h3>
+                  <p class="text-xs text-slate-400">Laptops age: Good becomes Average after 4 years from purchase, Average becomes Poor after 6 years.</p>
+                  <div id="ltpCond" class="w-full min-w-0"></div>
+                </div>
+                <div class="rounded-xl border border-white/5 p-4 min-w-0">
+                  <h3 class="font-semibold text-white">Warranty expiry by month</h3>
+                  <p class="text-xs text-slate-400">From the recorded warranty end dates. Available stock that loses warranty can no longer be issued.</p>
+                  <div id="ltpWarranty" class="w-full min-w-0"></div>
+                </div>
+                <div class="rounded-xl border border-white/5 p-4 min-w-0">
+                  <h3 class="font-semibold text-white">Expected retirements by month</h3>
+                  <p class="text-xs text-slate-400" x-text="ltRetireNote()"></p>
+                  <div id="ltpRetire" class="w-full min-w-0"></div>
+                </div>
+                <div class="rounded-xl border border-white/5 p-4 min-w-0">
+                  <h3 class="font-semibold text-white">Age profile &amp; purchases</h3>
+                  <p class="text-xs text-slate-400" x-text="ltBuyNote()"></p>
+                  <div class="grid sm:grid-cols-2 gap-2"><div id="ltpAge" class="w-full min-w-0"></div><div id="ltpBuy" class="w-full min-w-0"></div></div>
+                </div>
+              </div>
+
+              <!-- stock outlook -->
+              <div class="rounded-xl border border-white/5 p-4 min-w-0" x-show="lt.pred.stock_outlook.months.length">
+                <h3 class="font-semibold text-white">Stock outlook for joiners: <span x-text="ltPeriod()"></span></h3>
+                <p class="text-xs text-slate-400 mb-2 break-words" x-text="ltModelFiltered() ? 'If only the selected laptops are issued: available today, minus the ones that lose warranty, against the joiners of each location. Before transfers and purchases.' : 'Laptops available to issue today, minus the ones that lose warranty, against the joiners of each location. Before transfers and purchases (see Future requirement below).'"></p>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-sm">
+                    <thead><tr class="text-left text-xs text-slate-400 uppercase tracking-wider border-b border-white/5 whitespace-nowrap">
+                      <th class="py-2 pr-3">Location</th><th class="py-2 pr-3 text-right">Available now</th><th class="py-2 pr-3 text-right">Lose warranty</th>
+                      <th class="py-2 pr-3 text-right">Joiners need</th><th class="py-2 pr-3 text-right">Covered</th><th class="py-2 pr-3 text-right">Short</th>
+                      <th class="py-2 pr-3 text-right">Left after</th><th class="py-2 pr-3">Runs out</th></tr></thead>
+                    <tbody>
+                      <template x-for="c in lt.pred.stock_outlook.cities" :key="c.city">
+                        <tr class="border-b border-white/5">
+                          <td class="py-2 pr-3 text-white" x-text="c.city"></td><td class="py-2 pr-3 text-right text-emerald-300" x-text="fmt(c.available)"></td>
+                          <td class="py-2 pr-3 text-right" :class="c.warranty_loss ? 'text-amber-300' : 'text-slate-400'" x-text="fmt(c.warranty_loss)"></td>
+                          <td class="py-2 pr-3 text-right" x-text="fmt(c.demand)"></td><td class="py-2 pr-3 text-right" x-text="fmt(c.covered)"></td>
+                          <td class="py-2 pr-3 text-right font-semibold" :class="c.short ? 'text-rose-400' : 'text-emerald-400'" x-text="fmt(c.short)"></td>
+                          <td class="py-2 pr-3 text-right text-slate-300" x-text="fmt(c.left)"></td>
+                          <td class="py-2 pr-3 whitespace-nowrap" :class="c.runs_out ? 'text-rose-300' : 'text-slate-500'" x-text="c.runs_out ? ltMonth(c.runs_out) : '—'"></td>
+                        </tr>
+                      </template>
+                      <tr x-show="!lt.pred.stock_outlook.cities.length"><td colspan="8" class="py-3 text-center text-slate-500">No stock or joiners for this selection.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <details class="text-xs text-slate-400">
+                <summary class="cursor-pointer text-slate-300">How these predictions are made</summary>
+                <ul class="mt-2 space-y-1 list-disc pl-5 break-words">
+                  <li><b class="text-slate-300">Condition outlook</b>: the register's grade rules applied at each future month. Damaged and under-repair laptops stay as they are.</li>
+                  <li><b class="text-slate-300">Replacements needed</b>: laptops in use that are poor, damaged or in repair today, plus those that turn poor within 12 months, priced at <span x-text="lt.pred.replacement.price_basis || 'the register median purchase price'"></span>.</li>
+                  <li><b class="text-slate-300">Retirements</b>: a lifetime curve fitted to all <span x-text="fmt(ltCurve().laptops)"></span> laptops in the register (<span x-text="fmt(ltCurve().retired)"></span> retired): the share retired at each age. The register has no retirement dates, so this is the age pattern across many laptops, not a date for any one laptop.</li>
+                  <li><b class="text-slate-300">Stock outlook</b>: the Asset Planning joiner forecast and the same "available to issue" rule as the plan. Joiners get the laptops whose warranty ends first; laptops still on the shelf when their warranty ends are lost to stock.</li>
+                </ul>
+                <div class="overflow-x-auto mt-2" x-show="ltCurve().ages.length">
+                  <table class="text-xs">
+                    <thead><tr class="text-left text-slate-400 border-b border-white/5 whitespace-nowrap"><th class="py-1 pr-4">Age (years)</th><th class="py-1 pr-4 text-right">Laptops</th><th class="py-1 pr-4 text-right">Retired so far</th><th class="py-1 pr-4 text-right">Fitted curve</th><th class="py-1 pr-4 text-right">Retire in next 12 months</th></tr></thead>
+                    <tbody>
+                      <template x-for="a in ltCurve().ages" :key="a.age">
+                        <tr class="border-b border-white/5"><td class="py-1 pr-4" x-text="a.age === 12 ? '12+' : a.age"></td><td class="py-1 pr-4 text-right" x-text="fmt(a.laptops)"></td>
+                          <td class="py-1 pr-4 text-right" x-text="a.retired_share == null ? '—' : (a.retired_share * 100).toFixed(1) + '%'"></td>
+                          <td class="py-1 pr-4 text-right" x-text="(a.fitted_share * 100).toFixed(1) + '%'"></td><td class="py-1 pr-4 text-right" x-text="(a.next_12_months * 100).toFixed(1) + '%'"></td></tr>
+                      </template>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+            </div>
+          </template>
+        </div>
+
+        <!-- 1. location-wise -->
+        <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h2 class="text-lg font-semibold text-white">Location-wise laptops</h2>
+            <span class="text-xs text-slate-400">Click a row to filter by that location</span>
+          </div>
+          <div id="ltLocChart" class="w-full min-w-0"></div>
+          <div class="overflow-x-auto mt-3">
+            <table class="w-full text-sm">
+              <thead><tr class="text-left text-xs text-slate-400 uppercase tracking-wider border-b border-white/5 whitespace-nowrap">
+                <th class="py-2 pr-3">Location</th><th class="py-2 pr-3 text-right">Total</th><th class="py-2 pr-3 text-right">Assigned</th><th class="py-2 pr-3 text-right">In stock</th>
+                <th class="py-2 pr-3 text-right">Available</th><th class="py-2 pr-3 text-right">Not issuable</th>
+                <template x-for="c in lt.data.dims.conditions" :key="c"><th class="py-2 pr-3 text-right" x-text="c"></th></template></tr></thead>
+              <tbody>
+                <template x-for="r in ltByLocation()" :key="r.key">
+                  <tr class="border-b border-white/5 hover:bg-white/5 cursor-pointer" :class="lf.location.includes(r.key) ? 'bg-blue-500/10' : ''" @click="ltToggle('location', r.key)">
+                    <td class="py-2 pr-3 text-white"><span x-text="r.key"></span><span x-show="!r.planned" class="ml-1 text-[10px] text-slate-500" title="Not one of the planning cities in Assumptions">not planned</span>
+                      <span class="block text-[11px] text-slate-500" x-show="r.sites.length > 1" x-text="r.sites.join(' + ')"></span></td>
+                    <td class="py-2 pr-3 text-right" x-text="fmt(r.total)"></td><td class="py-2 pr-3 text-right" x-text="fmt(r.assigned)"></td>
+                    <td class="py-2 pr-3 text-right" x-text="fmt(r.stock)"></td><td class="py-2 pr-3 text-right text-emerald-300 font-medium" x-text="fmt(r.available)"></td>
+                    <td class="py-2 pr-3 text-right text-slate-400" x-text="fmt(r.stock - r.available)"></td>
+                    <template x-for="(n, i) in r.cond" :key="i"><td class="py-2 pr-3 text-right" :class="n && i >= 2 ? 'text-amber-300' : ''" x-text="fmt(n)"></td></template>
+                  </tr>
+                </template>
+                <tr x-show="ltByLocation().length" class="font-semibold text-white">
+                  <td class="py-2 pr-3">Total</td>
+                  <template x-for="v in ltTotalsRow()"><td class="py-2 pr-3 text-right" x-text="fmt(v)"></td></template>
+                </tr>
+                <tr x-show="!ltByLocation().length"><td colspan="11" class="py-4 text-center text-slate-500">No laptops match the filters.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 3. condition + 2. brand -->
+        <div class="grid lg:grid-cols-2 gap-4">
+          <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2"><h2 class="text-lg font-semibold text-white">Condition</h2>
+              <span class="px-2 py-0.5 rounded-full border text-[10px]" :class="kindClass('actual')">Actual</span></div>
+            <div id="ltCondChart" class="w-full min-w-0"></div>
+            <div class="overflow-x-auto mt-2">
+              <table class="w-full text-sm">
+                <thead><tr class="text-left text-xs text-slate-400 uppercase tracking-wider border-b border-white/5 whitespace-nowrap">
+                  <th class="py-2 pr-3">Condition</th><th class="py-2 pr-3 text-right">Assigned</th><th class="py-2 pr-3 text-right">In stock</th><th class="py-2 pr-3 text-right">Total</th><th class="py-2 pr-3 text-right">Share</th></tr></thead>
+                <tbody>
+                  <template x-for="r in ltByCondition()" :key="r.name">
+                    <tr class="border-b border-white/5 hover:bg-white/5 cursor-pointer" :class="lf.condition.includes(r.name) ? 'bg-blue-500/10' : ''" @click="ltToggle('condition', r.name)">
+                      <td class="py-2 pr-3"><span class="inline-block w-2.5 h-2.5 rounded-full mr-2" :style="'background:' + r.color"></span><span class="text-white" x-text="r.name"></span></td>
+                      <td class="py-2 pr-3 text-right" x-text="fmt(r.assigned)"></td><td class="py-2 pr-3 text-right" x-text="fmt(r.stock)"></td>
+                      <td class="py-2 pr-3 text-right font-medium" x-text="fmt(r.total)"></td><td class="py-2 pr-3 text-right text-slate-400" x-text="r.share"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2"><h2 class="text-lg font-semibold text-white">Brand-wise laptops</h2>
+              <span class="text-xs text-slate-400">Click a bar to filter by that brand</span></div>
+            <div id="ltBrandChart" class="w-full min-w-0"></div>
+          </div>
+        </div>
+
+        <!-- 2. model-wise -->
+        <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 class="text-lg font-semibold text-white">Model-wise quantities</h2>
+            <div class="flex flex-wrap items-center gap-2 text-sm">
+              <input type="search" x-model="lt.modelQ" placeholder="Search model or brand…" class="rounded-xl px-3 py-1.5 text-sm w-56 max-w-full" style="background: var(--hams-bg); border: 1px solid var(--hams-border)">
+              <select x-model="lt.modelSort" class="rounded-xl px-3 py-1.5 text-sm">
+                <option value="total">Sort: total</option><option value="available">Sort: available</option><option value="stock">Sort: in stock</option><option value="poor">Sort: poor + damaged</option></select>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-sm">
+              <thead><tr class="text-left text-xs text-slate-400 uppercase tracking-wider border-b border-white/5 whitespace-nowrap">
+                <th class="py-2 pr-3">Brand</th><th class="py-2 pr-3">Model</th><th class="py-2 pr-3 text-right">Total</th><th class="py-2 pr-3 text-right">Assigned</th>
+                <th class="py-2 pr-3 text-right">In stock</th><th class="py-2 pr-3 text-right">Available</th>
+                <template x-for="c in lt.data.dims.conditions" :key="c"><th class="py-2 pr-3 text-right" x-text="c"></th></template></tr></thead>
+              <tbody>
+                <template x-for="r in ltByModel().slice(0, lt.modelLimit)" :key="r.key">
+                  <tr class="border-b border-white/5 hover:bg-white/5 cursor-pointer" :class="lf.model.includes(r.key) ? 'bg-blue-500/10' : ''" @click="ltToggle('model', r.key)">
+                    <td class="py-2 pr-3 text-slate-300 whitespace-nowrap" x-text="r.brand"></td><td class="py-2 pr-3 text-white break-words" x-text="r.name"></td>
+                    <td class="py-2 pr-3 text-right font-medium" x-text="fmt(r.total)"></td><td class="py-2 pr-3 text-right" x-text="fmt(r.assigned)"></td>
+                    <td class="py-2 pr-3 text-right" x-text="fmt(r.stock)"></td><td class="py-2 pr-3 text-right text-emerald-300" x-text="fmt(r.available)"></td>
+                    <template x-for="(n, i) in r.cond" :key="i"><td class="py-2 pr-3 text-right" :class="n && i >= 2 ? 'text-amber-300' : ''" x-text="fmt(n)"></td></template>
+                  </tr>
+                </template>
+                <tr x-show="!ltByModel().length"><td colspan="11" class="py-4 text-center text-slate-500">No models match.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 mt-2 text-xs text-slate-400">
+            <span x-text="'Showing ' + Math.min(lt.modelLimit, ltByModel().length) + ' of ' + ltByModel().length + ' models'"></span>
+            <button type="button" x-show="ltByModel().length > lt.modelLimit" class="text-blue-400 hover:underline" @click="lt.modelLimit += 25">Show 25 more</button>
+          </div>
+        </div>
+
+        <!-- 5. future requirement -->
+        <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+            <h2 class="text-lg font-semibold text-white">Future requirement: <span x-text="ltPeriod()"></span></h2>
+            <span class="px-2 py-0.5 rounded-full border text-[10px]" :class="kindClass('predicted')">Predicted</span>
+          </div>
+          <p class="text-xs text-slate-400 mb-3 break-words">Projected joiners from the Forecast tab × laptops per joiner, plus safety stock, against the laptops available today. Spare laptops in one city are moved to cities that are short before anything is bought. Brand, model and condition filters don't change the plan, because any fit laptop can be issued; when they are set, the last column shows what would be needed using only the selected laptops.</p>
+          <template x-if="!ltPlan().has_forecast">
+            <div class="bg-blue-500/10 border border-blue-500/20 rounded-xl p-4 text-sm text-blue-200">No staffing forecast for the coming months yet. Enter or upload the projected joiners on the <button class="underline" @click="open('forecast')">Forecast</button> tab.</div>
+          </template>
+          <div id="ltNeedChart" class="w-full min-w-0" x-show="ltPlan().has_forecast"></div>
+          <div class="overflow-x-auto mt-3" x-show="ltPlan().has_forecast">
+            <table class="w-full text-sm">
+              <thead><tr class="text-left text-xs text-slate-400 uppercase tracking-wider border-b border-white/5 whitespace-nowrap">
+                <th class="py-2 pr-3">Location</th><th class="py-2 pr-3 text-right">Joiners</th>
+                <template x-for="m in ltPlan().months" :key="m.key"><th class="py-2 pr-3 text-right" x-text="m.label"></th></template>
+                <th class="py-2 pr-3 text-right">Needed</th><th class="py-2 pr-3 text-right">Safety</th><th class="py-2 pr-3 text-right">Available now</th>
+                <th class="py-2 pr-3 text-right">Transfer in / out</th><th class="py-2 pr-3 text-right">Additional to buy</th><th class="py-2 pr-3 text-right">Spare</th><th class="py-2 pr-3">Status</th>
+                <th class="py-2 pr-3 text-right" x-show="ltModelFiltered()">Needed with selected laptops only</th></tr></thead>
+              <tbody>
+                <template x-for="c in ltPlanCities()" :key="c.city">
+                  <tr class="border-b border-white/5">
+                    <td class="py-2 pr-3 text-white" x-text="c.city"></td><td class="py-2 pr-3 text-right" x-text="fmt(c.joiners)"></td>
+                    <template x-for="(n, i) in c.demand_by_month" :key="i"><td class="py-2 pr-3 text-right text-slate-300" x-text="fmt(n)"></td></template>
+                    <td class="py-2 pr-3 text-right font-medium" x-text="fmt(c.demand)"></td><td class="py-2 pr-3 text-right text-slate-400" x-text="fmt(c.buffer)"></td>
+                    <td class="py-2 pr-3 text-right text-emerald-300" x-text="fmt(c.available)"></td>
+                    <td class="py-2 pr-3 text-right whitespace-nowrap" x-text="(c.transfer_in ? '+' + fmt(c.transfer_in) : '0') + ' / ' + (c.transfer_out ? '−' + fmt(c.transfer_out) : '0')"></td>
+                    <td class="py-2 pr-3 text-right font-semibold" :class="c.purchase ? 'text-rose-400' : 'text-emerald-400'" x-text="fmt(c.purchase)"></td>
+                    <td class="py-2 pr-3 text-right text-slate-300" x-text="fmt(c.spare)"></td>
+                    <td class="py-2 pr-3"><span class="px-2 py-0.5 rounded-full border text-xs whitespace-nowrap" :class="ltStatusClass(c.status)" x-text="ltStatusLabel(c)"></span></td>
+                    <td class="py-2 pr-3 text-right" x-show="ltModelFiltered()" :title="fmt(ltSelectedAvailable(c.city)) + ' selected laptops available'"
+                        :class="ltNeedSelected(c) ? 'text-amber-300' : 'text-emerald-400'" x-text="fmt(ltNeedSelected(c))"></td>
+                  </tr>
+                </template>
+                <tr x-show="ltPlanCities().length" class="font-semibold text-white">
+                  <td class="py-2 pr-3">Total</td><td class="py-2 pr-3 text-right" x-text="fmt(ltPlanSum('joiners'))"></td>
+                  <template x-for="(m, i) in ltPlan().months" :key="m.key"><td class="py-2 pr-3 text-right" x-text="fmt(ltPlanCities().reduce(function(t, c) { return t + c.demand_by_month[i]; }, 0))"></td></template>
+                  <td class="py-2 pr-3 text-right" x-text="fmt(ltPlanSum('demand'))"></td><td class="py-2 pr-3 text-right" x-text="fmt(ltPlanSum('buffer'))"></td>
+                  <td class="py-2 pr-3 text-right" x-text="fmt(ltPlanSum('available'))"></td>
+                  <td class="py-2 pr-3 text-right" x-text="fmt(ltPlanSum('transfer_in'))"></td>
+                  <td class="py-2 pr-3 text-right" :class="ltPlanSum('purchase') ? 'text-rose-400' : 'text-emerald-400'" x-text="fmt(ltPlanSum('purchase'))"></td>
+                  <td class="py-2 pr-3 text-right" x-text="fmt(ltPlanSum('spare'))"></td><td></td>
+                  <td class="py-2 pr-3 text-right" x-show="ltModelFiltered()" x-text="fmt(ltPlanCities().reduce(function(t, c) { return t + ltNeedSelected(c); }, 0))"></td>
+                </tr>
+                <tr x-show="!ltPlanCities().length"><td colspan="14" class="py-4 text-center text-slate-500">No planned demand or stock for the selected locations.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 6. smart recommendations -->
+        <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h2 class="text-lg font-semibold text-white">Smart recommendations</h2>
+            <span class="text-xs text-slate-400">Recommendations only · nothing is bought, moved or changed</span>
+          </div>
+          <div class="grid lg:grid-cols-2 gap-4">
+            <template x-for="g in ltRecs()" :key="g.key">
+              <div class="rounded-xl border p-4 min-w-0" :class="g.box">
+                <div class="flex items-center gap-2 mb-2"><i :data-lucide="g.icon" class="w-4 h-4 shrink-0"></i><h3 class="font-semibold text-white" x-text="g.title"></h3>
+                  <span class="ml-auto text-xs text-slate-400 whitespace-nowrap" x-text="g.items.length ? g.items.length + ' item' + (g.items.length > 1 ? 's' : '') : ''"></span></div>
+                <p class="text-xs text-slate-400 mb-2 break-words" x-text="g.help"></p>
+                <ul class="space-y-2 text-sm">
+                  <template x-for="(it, i) in g.items.slice(0, g.open ? g.items.length : 6)" :key="i">
+                    <li class="min-w-0 break-words"><span class="text-slate-100" x-text="it.title"></span><span class="block text-xs text-slate-400" x-text="it.detail"></span></li>
+                  </template>
+                  <li x-show="!g.items.length" class="text-sm text-emerald-300" x-text="g.empty"></li>
+                </ul>
+                <button type="button" x-show="g.items.length > 6" class="mt-2 text-xs text-blue-400 hover:underline" @click="lt.openRec[g.key] = !lt.openRec[g.key]" x-text="g.open ? 'Show fewer' : 'Show all ' + g.items.length"></button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+    </template>
+  </section>
+
+<script>
+function laptopInventory() {
+  var URL_LAPTOPS = <%- safeJson(hams_url('/planning/api/laptop-predictions')) %>;
+  var URL_PREDICT = <%- safeJson(hams_url('/planning/api/laptop-predictions/predict')) %>;
+  var COND_COLORS = ['#22c55e', '#3b82f6', '#f59e0b', '#ef4444', '#a855f7'];
+  var charts = {}, predTimer = null, predAbort = null, predSeq = 0;
+  // group row: [location, brand, model, condition, inStock, available, inWarranty, aiFlag, reason, units]
+  var L = 0, B = 1, M = 2, C = 3, S = 4, A = 5, W = 6, R = 7, N = 8;
+  var POS = { location: L, brand: B, model: M, condition: C };
+  var fmt = function(n) { return n == null ? '—' : Math.round(n).toLocaleString('en-IN'); };
+  var inr = function(n) { if (n == null) return ''; var a = Math.abs(n);
+    if (a >= 1e7) return '₹' + (n / 1e7).toFixed(2) + ' Cr'; if (a >= 1e5) return '₹' + (n / 1e5).toFixed(2) + ' L'; return '₹' + Math.round(n).toLocaleString('en-IN'); };
+  var plural = function(n, w) { return fmt(n) + ' ' + w + (n === 1 ? '' : 's'); };
+  return {
+    lt: { data: null, busy: false, error: '', loaded: false, modelQ: '', modelSort: 'total', modelLimit: 25, openRec: {},
+          pred: null, predBusy: false, predError: '' },
+    lf: { location: [], brand: [], model: [], condition: [] },
+
+    ltOpen() { if (!this.lt.loaded && !this.lt.busy) this.ltLoad(); else this.ltDraw(); },
+    async ltLoad(refresh) {
+      this.lt.busy = true; this.lt.error = '';
+      try {
+        var r = await fetch(URL_LAPTOPS + (refresh ? '?refresh=1' : ''), { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' });
+        var j = await r.json().catch(function() { return {}; });
+        if (!r.ok) throw new Error((j.error && j.error.message) || j.message || ('Request failed (' + r.status + ')'));
+        this.lt.data = Object.freeze(j); // read-only: kept out of Alpine's reactivity (about 1,400 count rows)
+        this.lt.loaded = true;
+        this.ltDraw();
+        this.ltPredict();
+      } catch (e) { this.lt.error = 'Could not load the laptop inventory: ' + e.message; }
+      finally { this.lt.busy = false; }
+    },
+
+    // ---------- predictions for the selection ----------
+    ltPredictSoon() { var s = this; clearTimeout(predTimer); predTimer = setTimeout(function() { s.ltPredict(); }, 300); },
+    async ltPredict() {
+      var s = this, p = new URLSearchParams(), seq = ++predSeq;
+      Object.keys(this.lf).forEach(function(k) { s.lf[k].forEach(function(v) { p.append(k + '[]', v); }); });
+      if (predAbort) predAbort.abort();
+      predAbort = window.AbortController ? new AbortController() : null;
+      this.lt.predBusy = true; this.lt.predError = '';
+      try {
+        var r = await fetch(URL_PREDICT + (p.toString() ? '?' + p.toString() : ''), { headers: { 'Accept': 'application/json' }, credentials: 'same-origin',
+          signal: predAbort ? predAbort.signal : undefined });
+        var j = await r.json().catch(function() { return {}; });
+        if (!r.ok) throw new Error((j.error && j.error.message) || j.message || ('Request failed (' + r.status + ')'));
+        if (seq !== predSeq) return; // a newer selection is on its way
+        this.lt.pred = Object.freeze(j);
+        this.ltDrawPred();
+      } catch (e) { if (e.name !== 'AbortError' && seq === predSeq) this.lt.predError = 'Could not load predictions: ' + e.message; }
+      finally { if (seq === predSeq) this.lt.predBusy = false; }
+    },
+    ltCurve() { return (this.lt.pred && this.lt.pred.retirement.curve) || { ages: [], fit: null }; },
+    ltSevClass(s) { return { high: 'border-rose-500/30 bg-rose-500/5', medium: 'border-amber-500/30 bg-amber-500/5', ok: 'border-emerald-500/30 bg-emerald-500/5' }[s] || 'border-white/10 bg-white/5'; },
+    ltPredCards() {
+      var p = this.lt.pred, r = p.replacement, sumA = function(a) { return a.reduce(function(t, x) { return t + x; }, 0); };
+      var wAvail = sumA(p.warranty.available), buy = p.purchases;
+      return [
+        { label: 'Selected laptops', value: fmt(p.summary.total), sub: fmt(p.summary.assigned) + ' in use · ' + fmt(p.summary.available) + ' available' },
+        { label: 'Turn poor in 12 months', value: fmt(r.turning_poor_12), tone: r.turning_poor_12 ? 'text-amber-400' : 'text-emerald-400',
+          sub: 'in use; ' + fmt(p.condition_outlook.series.Poor[0]) + ' → ' + fmt(p.condition_outlook.series.Poor[12]) + ' poor overall' },
+        { label: 'Replacements needed (12 mo)', value: fmt(r.needed_12), tone: r.needed_12 ? 'text-rose-400' : 'text-emerald-400',
+          sub: r.cost_12 ? 'about ' + inr(r.cost_12) + ' at ' + inr(r.unit_price) + ' each' : fmt(r.backlog) + ' already poor / damaged / in repair' },
+        { label: 'Lose warranty (12 mo)', value: fmt(p.warranty.ending_12), tone: wAvail ? 'text-amber-400' : 'text-white',
+          sub: wAvail ? fmt(wAvail) + ' of them available stock' : fmt(p.warranty.ended_in_use) + ' in use already out of warranty' },
+        { label: 'Likely retired (12 mo)', value: fmt(p.retirement.expected_12), sub: this.ltCurve().fit ? 'half retire by ' + this.ltCurve().fit.median_age.toFixed(1) + ' yrs' : 'no retirement history' },
+        { label: 'Average age', value: p.summary.avg_age == null ? '—' : p.summary.avg_age.toFixed(1) + ' yrs', tone: buy.phased_out ? 'text-amber-400' : 'text-white',
+          sub: buy.last ? (buy.phased_out ? 'no longer bought · last ' : 'last bought ') + this.ltMonthAny(buy.last) : 'no purchase dates' }
+      ];
+    },
+    ltMonthAny(k) { var d = new Date(k + '-01T00:00:00Z'); return isNaN(d) ? k : d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' }); },
+    ltRetireNote() {
+      var c = this.ltCurve(), p = this.lt.pred;
+      return c.fit ? 'Expected from how laptops of each age have been retired: half of all laptops are retired by ' + c.fit.median_age.toFixed(1) + ' years. Total about ' + fmt(p.retirement.expected_12) + ' in 12 months.'
+        : 'No retired laptops in the register to learn from.';
+    },
+    ltBuyNote() {
+      var b = this.lt.pred.purchases;
+      if (!b.last) return 'No purchase dates recorded for these laptops.';
+      return 'Active laptops by age and by year bought. ' + (b.phased_out ? 'Not bought for ' + Math.floor(b.months_since_last / 12) + '+ years: being phased out.'
+        : b.last_12 ? fmt(b.last_12) + ' bought in the last 12 months.' : 'Last bought ' + this.ltMonthAny(b.last) + '.');
+    },
+    ltPlan() { return (this.lt.data && this.lt.data.plan) || { months: [], cities: [], transfers: [], purchases: [], outside: [] }; },
+    ltSourceNote() {
+      var s = this.lt.data.source || {};
+      return fmt(s.laptops) + ' active laptops read from the register' + (s.last_import_at ? ' · last Excel import ' + new Date(s.last_import_at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' }) : '') +
+        ' · updated ' + new Date(this.lt.data.generated_at).toLocaleTimeString('en-IN', { timeStyle: 'short' });
+    },
+
+    // ---------- filters ----------
+    ltFilterDefs() { return [{ key: 'location', label: 'Location', all: 'All locations' }, { key: 'brand', label: 'Brand', all: 'All brands' },
+      { key: 'model', label: 'Model', all: 'All models', search: true }, { key: 'condition', label: 'Condition', all: 'All conditions' }]; },
+    ltSel() { // selected values -> index sets (null = no filter)
+      var d = this.lt.data.dims, f = this.lf;
+      function set(list, sel, key) { if (!sel.length) return null; var s = {}; list.forEach(function(x, i) { if (sel.indexOf(key(x)) >= 0) s[i] = 1; }); return s; }
+      return { location: set(d.locations, f.location, function(x) { return x.key; }), brand: set(d.brands, f.brand, function(x) { return x; }),
+        model: set(d.models, f.model, function(x) { return x.key; }), condition: set(d.conditions, f.condition, function(x) { return x; }) };
+    },
+    // Count rows matching the filters; `skip` leaves one filter out (for that filter's own option counts).
+    ltRows(skip) {
+      if (!this.lt.data) return [];
+      var s = this.ltSel(), keys = Object.keys(POS).filter(function(k) { return k !== skip && s[k]; });
+      return this.lt.data.groups.filter(function(g) { return keys.every(function(k) { return s[k][g[POS[k]]]; }); });
+    },
+    ltOptions(fd, q) {
+      var d = this.lt.data.dims, pos = POS[fd.key], counts = {}, sel = this.lf[fd.key], out = [];
+      this.ltRows(fd.key).forEach(function(g) { counts[g[pos]] = (counts[g[pos]] || 0) + g[N]; });
+      var list = { location: d.locations, brand: d.brands, model: d.models, condition: d.conditions }[fd.key];
+      list.forEach(function(x, i) {
+        var v = fd.key === 'location' || fd.key === 'model' ? x.key : x;
+        var l = fd.key === 'location' ? x.key : fd.key === 'model' ? x.name + ' (' + d.brands[x.brand] + ')' : x;
+        var n = counts[i] || 0;
+        if (n || sel.indexOf(v) >= 0) out.push({ v: v, l: l, n: n });
+      });
+      if (q) { var qq = q.toLowerCase(); out = out.filter(function(o) { return o.l.toLowerCase().indexOf(qq) >= 0; }); }
+      if (fd.key !== 'condition') out.sort(function(a, b) { return b.n - a.n || a.l.localeCompare(b.l); });
+      return out;
+    },
+    ltPick(fd) {
+      var v = this.lf[fd.key], d = this.lt.data.dims; if (!v.length) return fd.all;
+      var names = fd.key === 'model' ? v.map(function(k) { return (d.models.find(function(m) { return m.key === k; }) || {}).name || k; }) : v;
+      return names.length <= 2 ? names.join(', ') : names.length + ' selected';
+    },
+    ltSelectAll(fd, q) {
+      var cur = this.lf[fd.key];
+      this.lf[fd.key] = cur.concat(this.ltOptions(fd, q).map(function(o) { return o.v; }).filter(function(v) { return cur.indexOf(v) < 0; }));
+      this.ltChanged();
+    },
+    ltToggle(key, v) {
+      var i = this.lf[key].indexOf(v);
+      if (i >= 0) this.lf[key].splice(i, 1); else this.lf[key].push(v);
+      this.ltChanged();
+    },
+    ltChanged() {
+      // Models of brands no longer selected drop out of the model filter.
+      if (this.lf.brand.length) {
+        var d = this.lt.data.dims, brands = this.lf.brand;
+        this.lf.model = this.lf.model.filter(function(k) { var m = d.models.find(function(x) { return x.key === k; }); return m && brands.indexOf(d.brands[m.brand]) >= 0; });
+      }
+      this.lt.modelLimit = 25;
+      this.ltDraw();
+      this.ltPredictSoon();
+    },
+    ltModelFiltered() { return !!(this.lf.brand.length || this.lf.model.length || this.lf.condition.length); },
+
+    // ---------- aggregates ----------
+    ltAgg(rows, pos) {
+      var out = {};
+      rows.forEach(function(g) {
+        var k = pos == null ? 0 : g[pos], n = g[N];
+        var o = out[k] || (out[k] = { total: 0, assigned: 0, stock: 0, available: 0, cond: [0, 0, 0, 0, 0], aCond: [0, 0, 0, 0, 0], aOutW: 0, reasons: {} });
+        o.total += n; o.cond[g[C]] += n;
+        if (g[S]) { o.stock += n; if (g[A]) o.available += n; else if (g[R] >= 0) o.reasons[g[R]] = (o.reasons[g[R]] || 0) + n; }
+        else { o.assigned += n; o.aCond[g[C]] += n; if (!g[W]) o.aOutW += n; }
+      });
+      return out;
+    },
+    ltTotals() { return this.ltAgg(this.ltRows(), null)[0] || { total: 0, assigned: 0, stock: 0, available: 0, cond: [0, 0, 0, 0, 0], aCond: [0, 0, 0, 0, 0], reasons: {} }; },
+    ltTotalsRow() { var t = this.ltTotals(); return [t.total, t.assigned, t.stock, t.available, t.stock - t.available].concat(t.cond); },
+    ltByLocation() {
+      var d = this.lt.data.dims, a = this.ltAgg(this.ltRows(), L);
+      return Object.keys(a).map(function(i) { var x = d.locations[i]; return Object.assign({ key: x.key, planned: x.planned, sites: x.sites }, a[i]); })
+        .sort(function(p, q) { return q.total - p.total; });
+    },
+    ltByCondition() {
+      var t = this.ltTotals();
+      return this.lt.data.dims.conditions.map(function(c, i) {
+        return { name: c, color: COND_COLORS[i], total: t.cond[i], assigned: t.aCond[i], stock: t.cond[i] - t.aCond[i],
+          share: t.total ? (Math.round(t.cond[i] / t.total * 1000) / 10) + '%' : '—' };
+      });
+    },
+    ltByBrand() {
+      var d = this.lt.data.dims, a = this.ltAgg(this.ltRows(), B);
+      return Object.keys(a).map(function(i) { return Object.assign({ name: d.brands[i] }, a[i]); }).sort(function(p, q) { return q.total - p.total; });
+    },
+    ltByModel() {
+      var d = this.lt.data.dims, a = this.ltAgg(this.ltRows(), M), q = (this.lt.modelQ || '').toLowerCase(), by = this.lt.modelSort;
+      var key = function(r) { return by === 'poor' ? r.cond[2] + r.cond[3] + r.cond[4] : r[by]; };
+      return Object.keys(a).map(function(i) { var m = d.models[i]; return Object.assign({ key: m.key, name: m.name, brand: d.brands[m.brand] }, a[i]); })
+        .filter(function(r) { return !q || r.name.toLowerCase().indexOf(q) >= 0 || r.brand.toLowerCase().indexOf(q) >= 0; })
+        .sort(function(p, r) { return key(r) - key(p) || r.total - p.total; });
+    },
+
+    // ---------- future requirement ----------
+    ltPeriod() {
+      var p = this.ltPlan(), m = p.months || [];
+      return 'next ' + (p.horizon_months || 3) + ' months' + (m.length ? ' (' + m[0].label + (m.length > 1 ? ' – ' + m[m.length - 1].label : '') + ')' : '');
+    },
+    ltPlanCities() { var f = this.lf.location; return this.ltPlan().cities.filter(function(c) { return !f.length || f.indexOf(c.city) >= 0; }); },
+    ltPlanSum(k) { return this.ltPlanCities().reduce(function(t, c) { return t + (c[k] || 0); }, 0); },
+    ltSelectedAvailable(city) {
+      var d = this.lt.data.dims;
+      return this.ltRows('location').reduce(function(t, g) { return t + (g[A] && d.locations[g[L]].key === city ? g[N] : 0); }, 0);
+    },
+    ltNeedSelected(c) { return Math.max(0, c.demand + c.buffer - this.ltSelectedAvailable(c.city)); },
+    ltStatusLabel(c) { return { shortage: 'Buy ' + fmt(c.purchase), transfer: 'Covered by transfer', excess: 'Excess stock', covered: 'Covered', no_demand: 'No joiners' }[c.status] || c.status; },
+    ltStatusClass(s) { return { shortage: 'bg-rose-500/15 border-rose-500/30 text-rose-300', transfer: 'bg-blue-500/10 border-blue-500/30 text-blue-300',
+      excess: 'bg-amber-500/10 border-amber-500/30 text-amber-300', covered: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' }[s] || 'bg-white/5 border-white/10 text-slate-400'; },
+    ltMonth(k) { var m = (this.ltPlan().months || []).find(function(x) { return x.key === k; }); return m ? m.label : k; },
+
+    // ---------- cards ----------
+    ltCards() {
+      var t = this.ltTotals(), p = this.ltPlan(), buy = this.ltPlanSum('purchase'), tin = this.ltPlanSum('transfer_in');
+      var worn = t.cond[2] + t.cond[3] + t.cond[4], pct = function(n) { return t.total ? Math.round(n / t.total * 100) + '%' : '0%'; };
+      return [
+        { label: 'Total laptops', value: fmt(t.total), kind: 'actual', sub: 'allocated + in stock (retired excluded)' },
+        { label: 'Assigned', value: fmt(t.assigned), kind: 'actual', sub: pct(t.assigned) + ' of laptops, with employees' },
+        { label: 'In stock', value: fmt(t.stock), kind: 'actual', sub: pct(t.stock) + ' of laptops, not allocated' },
+        { label: 'Available to issue', value: fmt(t.available), kind: 'actual', tone: 'text-emerald-400', sub: fmt(t.stock - t.available) + ' in stock can\'t be issued' },
+        { label: 'Poor / damaged / in repair', value: fmt(worn), kind: 'actual', tone: worn ? 'text-amber-400' : 'text-white',
+          sub: fmt(t.cond[2]) + ' poor · ' + fmt(t.cond[3]) + ' damaged · ' + fmt(t.cond[4]) + ' under repair' },
+        { label: 'Additional laptops needed', value: p.has_forecast ? fmt(buy) : '—', kind: 'predicted', tone: buy ? 'text-rose-400' : 'text-emerald-400',
+          sub: !p.has_forecast ? 'no joiner forecast entered' : fmt(this.ltPlanSum('joiners')) + ' joiners, ' + this.ltPeriod() + (tin ? ' · ' + fmt(tin) + ' via transfer' : '') }
+      ];
+    },
+
+    // ---------- recommendations ----------
+    ltRecs() {
+      var s = this, p = this.ltPlan(), d = this.lt.data.dims, rule = this.lt.data.replacement_rule || { min_units: 5, min_share_pct: 25 }, f = this.lf.location;
+      var inLoc = function(city) { return !f.length || f.indexOf(city) >= 0; };
+      var shortages = p.purchases.filter(function(b) { return inLoc(b.city); }).map(function(b) {
+        return { title: b.city + ': buy ' + plural(b.qty, 'laptop') + ' (' + b.label + ')',
+          detail: [fmt(b.shortage_units) + ' short for joiners' + (b.buffer_units ? ' + ' + fmt(b.buffer_units) + ' safety stock' : ''), 'needed ' + s.ltMonth(b.need_month),
+            'order by ' + b.order_by + (b.urgent ? ' (due now)' : ''), b.cost ? 'about ' + inr(b.cost) : ''].filter(Boolean).join(' · ') };
+      });
+      if (this.ltModelFiltered()) this.ltPlanCities().forEach(function(c) {
+        var need = s.ltNeedSelected(c);
+        if (need > c.purchase) shortages.push({ title: c.city + ': ' + plural(need, 'laptop') + ' short if only the selected brand / model / condition is issued',
+          detail: fmt(s.ltSelectedAvailable(c.city)) + ' selected laptops available vs ' + fmt(c.demand) + ' needed + ' + fmt(c.buffer) + ' safety stock' });
+      });
+      var transfers = p.transfers.filter(function(t) { return inLoc(t.to_city) || inLoc(t.from_city); }).map(function(t) {
+        return { title: 'Move ' + plural(t.qty, 'laptop') + ' from ' + t.from_city + (t.from_site ? ' (' + t.from_site + ')' : '') + ' to ' + t.to_city,
+          detail: t.label + ' · needed by ' + s.ltMonth(t.needed_by) + ' · avoids buying new' + (t.saving ? ' (about ' + inr(t.saving) + ')' : '') };
+      });
+      var excess = this.ltPlanCities().filter(function(c) { return c.status === 'excess' && c.spare > 0; }).sort(function(a, b) { return b.spare - a.spare; }).map(function(c) {
+        return { title: c.city + ': ' + plural(c.spare, 'spare laptop'),
+          detail: fmt(c.available) + ' available vs ' + fmt(c.demand) + ' needed + ' + fmt(c.buffer) + ' safety stock' +
+            (c.cover_months != null ? ' (' + c.cover_months + ' months of cover)' : ' (no joiners planned)') + ' — hold new purchases here and supply other locations from it' };
+      }).concat((p.outside || []).filter(function(o) { return inLoc(o.site); }).map(function(o) {
+        return { title: o.site + ': ' + plural(o.units, 'fit laptop') + ' outside the planning cities',
+          detail: 'Not used by the plan. Add the site to a city in Assumptions if these laptops can go to that city\'s joiners.' };
+      }));
+      var models = this.ltAgg(this.ltRows(), M), replace = [];
+      Object.keys(models).forEach(function(i) {
+        var r = models[i], worn = r.aCond[2] + r.aCond[3] + r.aCond[4];
+        if (!r.assigned || worn < rule.min_units || worn * 100 / r.assigned < rule.min_share_pct) return;
+        var m = d.models[i];
+        replace.push({ worn: worn, title: d.brands[m.brand] + ' ' + m.name + ': ' + fmt(worn) + ' of ' + fmt(r.assigned) + ' in use are poor / damaged / in repair (' + Math.round(worn * 100 / r.assigned) + '%)',
+          detail: [fmt(r.aCond[2]) + ' poor', r.aCond[3] ? fmt(r.aCond[3]) + ' damaged' : '', r.aCond[4] ? fmt(r.aCond[4]) + ' under repair' : '',
+            fmt(r.aOutW) + ' out of warranty'].filter(Boolean).join(' · ') });
+      });
+      replace.sort(function(a, b) { return b.worn - a.worn; });
+      var review = this.ltByLocation().filter(function(r) { return r.stock > r.available; }).sort(function(a, b) { return (b.stock - b.available) - (a.stock - a.available); }).map(function(r) {
+        var why = Object.keys(r.reasons).map(function(k) { return [d.reasons[k], r.reasons[k]]; }).sort(function(a, b) { return b[1] - a[1]; });
+        return { title: r.key + ': ' + fmt(r.stock - r.available) + ' of ' + fmt(r.stock) + ' in-stock laptops can\'t be issued',
+          detail: why.map(function(w) { return w[0] + ' ' + fmt(w[1]); }).join(' · ') };
+      });
+      var open = this.lt.openRec;
+      return [
+        { key: 'short', title: 'Laptop shortages', icon: 'alert-triangle', box: 'border-rose-500/30 bg-rose-500/5', items: shortages,
+          help: 'Locations where available stock and transfers don\'t cover the joiners of the ' + this.ltPeriod() + ' plus safety stock.',
+          empty: p.has_forecast ? 'No shortage: stock and transfers cover the ' + this.ltPeriod() + ' in every location shown.' : 'No joiner forecast yet: enter it on the Forecast tab to see shortages.' },
+        { key: 'transfer', title: 'Transfer instead of buying', icon: 'truck', box: 'border-blue-500/30 bg-blue-500/5', items: transfers,
+          help: 'Spare laptops in one city that cover another city\'s shortage, so nothing new is bought.', empty: 'No transfers needed.' },
+        { key: 'excess', title: 'Locations with excess stock', icon: 'package', box: 'border-amber-500/30 bg-amber-500/5', items: excess,
+          help: 'More cover than the plan\'s overstock limit (' + (p.overstock_months || 6) + ' months of joiners), or fit stock the plan doesn\'t use.', empty: 'No location holds excess stock.' },
+        { key: 'replace', title: 'Models requiring replacement', icon: 'refresh-ccw', box: 'border-orange-500/30 bg-orange-500/5', items: replace,
+          help: 'Models with at least ' + rule.min_units + ' laptops in use and ' + rule.min_share_pct + '% or more of them poor (older than 6 years or under 8 GB RAM), damaged or under repair.',
+          empty: 'No model meets the replacement rule for the laptops selected.' },
+        { key: 'review', title: 'In-stock laptops that can\'t be issued', icon: 'archive', box: 'border-white/10 bg-white/5', items: review,
+          help: 'Review for repair, warranty extension, return or disposal so stock figures show what can really be handed out.', empty: 'Every in-stock laptop shown can be issued.' }
+      ].map(function(g) { g.open = !!open[g.key]; return g; });
+    },
+
+    // ---------- charts ----------
+    ltChart(id, opts) {
+      var el = document.getElementById(id); if (!el || !window.ApexCharts) return;
+      if (charts[id]) charts[id].destroy();
+      var dark = !document.documentElement.classList.contains('light');
+      charts[id] = new ApexCharts(el, Object.assign({ theme: { mode: dark ? 'dark' : 'light' }, grid: { borderColor: 'rgba(148,163,184,0.12)' }, dataLabels: { enabled: false },
+        legend: { position: 'top' } }, opts));
+      charts[id].render();
+    },
+    ltDraw() {
+      var s = this;
+      this.$nextTick(function() {
+        if (s.tab !== 'laptops' || !s.lt.data) return;
+        // Clicking a chart part toggles that filter (after the click handler returns, since it redraws the chart).
+        var later = function(fn) { return function(e, ctx, cfg) { setTimeout(function() { fn(cfg.dataPointIndex); }, 0); }; };
+        var locs = s.ltByLocation();
+        s.ltChart('ltLocChart', {
+          chart: { type: 'bar', height: 320, stacked: true, toolbar: { show: false }, background: 'transparent',
+            events: { dataPointSelection: later(function(i) { if (locs[i]) s.ltToggle('location', locs[i].key); }) } },
+          series: [{ name: 'Assigned', data: locs.map(function(r) { return r.assigned; }) },
+                   { name: 'Available to issue', data: locs.map(function(r) { return r.available; }) },
+                   { name: 'In stock, not issuable', data: locs.map(function(r) { return r.stock - r.available; }) }],
+          colors: ['#3b82f6', '#22c55e', '#94a3b8'], xaxis: { categories: locs.map(function(r) { return r.key; }) },
+          yaxis: { labels: { formatter: function(v) { return fmt(v); } } }, tooltip: { y: { formatter: function(v) { return fmt(v) + ' laptops'; } } },
+          plotOptions: { bar: { columnWidth: '55%', borderRadius: 3 } }, noData: { text: 'No laptops match the filters' }
+        });
+        var cond = s.ltByCondition();
+        s.ltChart('ltCondChart', {
+          chart: { type: 'donut', height: 280, background: 'transparent',
+            events: { dataPointSelection: later(function(i) { if (cond[i]) s.ltToggle('condition', cond[i].name); }) } },
+          series: cond.map(function(c) { return c.total; }), labels: cond.map(function(c) { return c.name; }), colors: COND_COLORS,
+          tooltip: { y: { formatter: function(v) { return fmt(v) + ' laptops'; } } }, stroke: { width: 0 },
+          plotOptions: { pie: { donut: { labels: { show: true, total: { show: true, label: 'Laptops', formatter: function(w) { return fmt(w.globals.seriesTotals.reduce(function(a, b) { return a + b; }, 0)); } } } } } }
+        });
+        var brands = s.ltByBrand();
+        s.ltChart('ltBrandChart', {
+          chart: { type: 'bar', height: Math.max(220, 46 * brands.length + 60), stacked: true, toolbar: { show: false }, background: 'transparent',
+            events: { dataPointSelection: later(function(i) { if (brands[i]) s.ltToggle('brand', brands[i].name); }) } },
+          series: [{ name: 'Assigned', data: brands.map(function(r) { return r.assigned; }) },
+                   { name: 'Available to issue', data: brands.map(function(r) { return r.available; }) },
+                   { name: 'In stock, not issuable', data: brands.map(function(r) { return r.stock - r.available; }) }],
+          colors: ['#3b82f6', '#22c55e', '#94a3b8'], xaxis: { categories: brands.map(function(r) { return r.name; }), labels: { formatter: function(v) { return fmt(v); } } },
+          tooltip: { y: { formatter: function(v) { return fmt(v) + ' laptops'; } } },
+          plotOptions: { bar: { horizontal: true, barHeight: '60%', borderRadius: 3 } }, noData: { text: 'No laptops match the filters' }
+        });
+        if (s.ltPlan().has_forecast) {
+          var pc = s.ltPlanCities();
+          s.ltChart('ltNeedChart', {
+            chart: { type: 'bar', height: 300, toolbar: { show: false }, background: 'transparent' },
+            series: [{ name: 'Needed (incl. safety stock)', data: pc.map(function(c) { return c.demand + c.buffer; }) },
+                     { name: 'Available now', data: pc.map(function(c) { return c.available; }) },
+                     { name: 'Additional to buy', data: pc.map(function(c) { return c.purchase; }) }],
+            colors: ['#f59e0b', '#22c55e', '#ef4444'], xaxis: { categories: pc.map(function(c) { return c.city; }) },
+            yaxis: { labels: { formatter: function(v) { return fmt(v); } } }, tooltip: { y: { formatter: function(v) { return fmt(v) + ' laptops'; } } },
+            plotOptions: { bar: { columnWidth: '60%', borderRadius: 3 } }, noData: { text: 'No planned demand' }
+          });
+        }
+        if (window.lucide) window.lucide.createIcons();
+      });
+      this.ltDrawPred();
+    },
+    ltDrawPred() {
+      var s = this;
+      this.$nextTick(function() {
+        var p = s.lt.pred;
+        if (s.tab !== 'laptops' || !p) return;
+        var nf = function(v) { return fmt(v); }, units = { formatter: function(v) { return fmt(v) + ' laptops'; } };
+        var co = p.condition_outlook;
+        s.ltChart('ltpCond', {
+          chart: { type: 'area', height: 260, stacked: true, toolbar: { show: false }, background: 'transparent' },
+          series: s.lt.data.dims.conditions.map(function(c) { return { name: c, data: co.series[c] }; }),
+          colors: COND_COLORS, stroke: { width: 1.5, curve: 'straight' }, fill: { type: 'solid', opacity: 0.35 },
+          xaxis: { categories: co.months.map(function(m, i) { return i === 0 ? 'Now' : m.label; }), labels: { rotate: -45 } },
+          yaxis: { labels: { formatter: nf } }, tooltip: { y: units }
+        });
+        var w = p.warranty;
+        s.ltChart('ltpWarranty', {
+          chart: { type: 'bar', height: 260, stacked: true, toolbar: { show: false }, background: 'transparent' },
+          series: [{ name: 'In use', data: w.in_use }, { name: 'Available stock', data: w.available }, { name: 'Other stock', data: w.other_stock }],
+          colors: ['#3b82f6', '#f59e0b', '#94a3b8'], xaxis: { categories: w.months.map(function(m) { return m.label; }), labels: { rotate: -45 } },
+          yaxis: { labels: { formatter: nf } }, tooltip: { y: units }, plotOptions: { bar: { columnWidth: '60%', borderRadius: 2 } }
+        });
+        s.ltChart('ltpRetire', {
+          chart: { type: 'bar', height: 260, toolbar: { show: false }, background: 'transparent' },
+          series: [{ name: 'Expected retirements', data: p.retirement.by_month }],
+          colors: ['#a855f7'], xaxis: { categories: w.months.map(function(m) { return m.label; }), labels: { rotate: -45 } },
+          yaxis: { labels: { formatter: function(v) { return v < 10 ? v.toFixed(1) : fmt(v); } } },
+          tooltip: { y: { formatter: function(v) { return '≈ ' + (v < 10 ? v.toFixed(1) : fmt(v)) + ' laptops'; } } }, plotOptions: { bar: { columnWidth: '55%', borderRadius: 2 } }
+        });
+        s.ltChart('ltpAge', {
+          chart: { type: 'bar', height: 240, toolbar: { show: false }, background: 'transparent' },
+          series: [{ name: 'Laptops', data: p.age.bands.map(function(b) { return b.n; }) }], colors: ['#14b8a6'],
+          xaxis: { categories: p.age.bands.map(function(b) { return b.label; }), labels: { rotate: -45 } }, title: { text: 'By age', style: { fontSize: '12px' } },
+          yaxis: { labels: { formatter: nf } }, tooltip: { y: units }, plotOptions: { bar: { columnWidth: '60%', borderRadius: 2 } }
+        });
+        var years = p.purchases.by_year.slice(-10);
+        s.ltChart('ltpBuy', {
+          chart: { type: 'bar', height: 240, toolbar: { show: false }, background: 'transparent' },
+          series: [{ name: 'Bought (still active)', data: years.map(function(y) { return y.n; }) }], colors: ['#6366f1'],
+          xaxis: { categories: years.map(function(y) { return String(y.year); }), labels: { rotate: -45 } }, title: { text: 'By year bought', style: { fontSize: '12px' } },
+          yaxis: { labels: { formatter: nf } }, tooltip: { y: units }, plotOptions: { bar: { columnWidth: '60%', borderRadius: 2 } }, noData: { text: 'No purchase dates' }
+        });
+      });
+    },
+
+    // ---------- export ----------
+    ltExport() {
+      var d = this.lt.data.dims, rows = {}, cell = function(v) { v = String(v == null ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+      this.ltRows().forEach(function(g) {
+        var k = [g[L], g[B], g[M], g[C]].join('|');
+        var r = rows[k] || (rows[k] = { loc: d.locations[g[L]].key, brand: d.brands[g[B]], model: d.models[g[M]].name, cond: d.conditions[g[C]], assigned: 0, stock: 0, available: 0 });
+        if (g[S]) { r.stock += g[N]; if (g[A]) r.available += g[N]; } else r.assigned += g[N];
+      });
+      var lines = [['Location', 'Brand', 'Model', 'Condition', 'Total', 'Assigned', 'In stock', 'Available to issue'].join(',')];
+      Object.values(rows).sort(function(a, b) { return a.loc.localeCompare(b.loc) || a.brand.localeCompare(b.brand) || a.model.localeCompare(b.model) || d.conditions.indexOf(a.cond) - d.conditions.indexOf(b.cond); })
+        .forEach(function(r) { lines.push([r.loc, r.brand, r.model, r.cond, r.assigned + r.stock, r.assigned, r.stock, r.available].map(cell).join(',')); });
+      var url = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+      var a = document.createElement('a'); a.href = url; a.download = 'laptop-inventory-' + new Date().toISOString().slice(0, 10) + '.csv';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+    }
+  };
+}
+</script>

@@ -182,7 +182,10 @@ test('AI M6: questions in plain language on the test database', { timeout: 24000
   const powai = await one(`INSERT INTO locations (name) VALUES ('AIN6 Powai')`);
   const id = async (table, name) => (await db.get(`SELECT id FROM ${table} WHERE name = $1`, [name])).id;
   const laptop = await id('asset_categories', 'Laptop'), desktop = await id('asset_categories', 'Desktop');
-  const dell = await id('manufacturers', 'Dell'), lenovo = await id('manufacturers', 'Lenovo');
+  // The seed has no manufacturers: add Dell and Lenovo when the test database lacks them.
+  const maker = async name => (await db.get(`INSERT INTO manufacturers (name) VALUES ($1)
+    ON CONFLICT (name) DO UPDATE SET deleted_at = NULL RETURNING id`, [name])).id;
+  const dell = await maker('Dell'), lenovo = await maker('Lenovo');
   const inStock = await id('status_labels', 'In Stock'), deployed = await id('status_labels', 'Deployed'), retired = await id('status_labels', 'Retired');
   const pw = 'Ai-M6-Pass-2026!';
   const admin = await env.ensureUser({ email: 'ain6-admin@hams.test', name: 'AI M6 Admin', password: pw });

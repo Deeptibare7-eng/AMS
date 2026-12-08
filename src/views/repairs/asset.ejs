@@ -1,0 +1,194 @@
+<%
+  const a = asset;
+  const S = STATUSES[a.condition];
+  const card = 'bg-hams-card border border-white/5 rounded-3xl p-6';
+  const field = 'w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10 text-sm outline-none focus:border-blue-500';
+  const tone = { good: 'bg-emerald-500/10 text-emerald-400', watch: 'bg-amber-500/10 text-amber-400', poor: 'bg-rose-500/10 text-rose-400' };
+  // Literal classes so the Tailwind scanner sees them.
+  const picked = { emerald: 'peer-checked:border-emerald-500/60 peer-checked:bg-emerald-500/10 peer-checked:text-emerald-300',
+    rose: 'peer-checked:border-rose-500/60 peer-checked:bg-rose-500/10 peer-checked:text-rose-300',
+    orange: 'peer-checked:border-orange-500/60 peer-checked:bg-orange-500/10 peer-checked:text-orange-300',
+    teal: 'peer-checked:border-teal-500/60 peer-checked:bg-teal-500/10 peer-checked:text-teal-300',
+    slate: 'peer-checked:border-slate-500/60 peer-checked:bg-slate-500/10 peer-checked:text-slate-300' };
+  const inr = n => '₹' + Math.round(n).toLocaleString('en-IN');
+  const stageIcon = { Procured: 'package', Allocated: 'user-check', Reallocated: 'user-check', Returned: 'undo-2', Faulty: 'alert-triangle', 'Under Repair': 'wrench', Repaired: 'check-circle', Available: 'circle-check', Scrapped: 'trash-2' };
+  const hint = { available: 'Back in stock and fit for anyone, new joinees included.', faulty: 'Out of use. Describe the fault: the AI tags it and advises repair or scrap.',
+    under_repair: 'Sent for repair (in-house or a vendor).', repaired: 'Fixed and back in stock: not for new joinees; others only after a warning.', scrapped: 'Final: it leaves the stock.' };
+%>
+<div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+  <div class="min-w-0">
+    <a href="<%= hams_url('/repairs') %>" class="text-xs text-slate-500 hover:text-slate-300 inline-flex items-center gap-1"><i data-lucide="arrow-left" class="w-3.5 h-3.5"></i>Faulty &amp; Repairs</a>
+    <h1 class="font-heading text-2xl md:text-3xl font-bold text-white mt-2 flex flex-wrap items-center gap-3"><%= a.asset_tag %>
+      <span class="px-2.5 py-1 rounded-lg bg-<%= S.color %>-500/10 text-<%= S.color %>-400 text-xs font-semibold"><%= S.label %></span></h1>
+    <p class="text-sm text-slate-400 mt-1"><%= [a.model_number || a.name, a.serial_number && 'Serial ' + a.serial_number, a.site || a.location_name].filter(Boolean).join(' · ') %></p>
+  </div>
+  <div class="flex flex-wrap gap-2">
+    <a href="<%= hams_url('/assets/' + a.id) %>" class="px-4 py-2 rounded-xl text-sm font-medium bg-white/5 hover:bg-white/10 text-slate-200">Asset page</a>
+    <a href="<%= hams_url('/repairs/export/lifecycle?asset=' + a.id) %>" class="px-4 py-2 rounded-xl text-sm font-medium bg-white/5 hover:bg-white/10 text-slate-200 inline-flex items-center gap-2"><i data-lucide="download" class="w-4 h-4"></i>Export</a>
+  </div>
+</div>
+
+<div class="grid xl:grid-cols-3 gap-6">
+  <div class="space-y-6 xl:col-span-2 min-w-0">
+    <div class="grid md:grid-cols-2 gap-6">
+      <div class="<%= card %>">
+        <h2 class="font-heading font-semibold text-white mb-4 flex items-center gap-2"><i data-lucide="heart-pulse" class="w-4 h-4 text-violet-300"></i>Health score</h2>
+        <div class="flex items-center gap-4">
+          <div class="w-16 h-16 rounded-2xl flex flex-col items-center justify-center <%= tone[a.health.band] %>"><span class="text-xl font-bold font-heading"><%= a.health.score %></span><span class="text-[10px]">/ 100</span></div>
+          <div><div class="text-white font-medium"><%= a.health.label %></div><div class="text-xs text-slate-500">Good 70+, Watch 40–69, Poor under 40</div></div>
+        </div>
+        <ul class="mt-4 space-y-1.5 text-xs">
+          <% for (const r of a.health.reasons) { %><li class="flex justify-between gap-3"><span class="text-slate-300"><%= r.text %></span><span class="<%= r.points < 0 ? 'text-rose-300' : 'text-slate-500' %> shrink-0"><%= r.points || '' %></span></li><% } %>
+        </ul>
+      </div>
+      <div class="<%= card %>">
+        <h2 class="font-heading font-semibold text-white mb-4 flex items-center gap-2"><i data-lucide="activity" class="w-4 h-4 text-violet-300"></i>Fault chance</h2>
+        <div class="text-3xl font-bold font-heading <%= a.fault.p >= 0.3 ? 'text-rose-400' : 'text-white' %>"><%= Math.round(a.fault.p * 100) %>%</div>
+        <div class="text-xs text-slate-500">of a fault in the next 90 days (AI, from this laptop, its model and the fleet)</div>
+        <ul class="mt-3 space-y-1 text-xs text-slate-400 list-disc pl-4"><% for (const r of a.fault.reasons) { %><li><%= r %></li><% } %></ul>
+        <dl class="grid grid-cols-2 gap-3 text-sm mt-4 pt-4 border-t border-white/5">
+          <div><dt class="text-xs text-slate-500">Repairs</dt><dd class="text-white font-medium"><%= a.repairs || 0 %></dd></div>
+          <div><dt class="text-xs text-slate-500">Last repair</dt><dd class="text-white font-medium"><%= a.last_repair_at ? formatDate(a.last_repair_at) : '—' %></dd></div>
+          <div><dt class="text-xs text-slate-500">Faults</dt><dd class="text-white font-medium"><%= a.faults || 0 %></dd></div>
+          <div><dt class="text-xs text-slate-500">Last fault</dt><dd class="text-white font-medium"><%= a.last_fault_at ? formatDate(a.last_fault_at) : '—' %></dd></div>
+        </dl>
+      </div>
+    </div>
+
+    <% if (advice && ['faulty', 'under_repair'].includes(a.condition)) { %>
+    <div class="<%= advice.action === 'scrap' ? 'bg-rose-500/5 border-rose-500/20' : 'bg-violet-500/5 border-violet-500/20' %> border rounded-3xl p-6">
+      <h2 class="font-heading font-semibold text-white mb-1 flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-300"></i>Repair or replace: <%= advice.label %></h2>
+      <p class="text-xs text-slate-500"><%= Math.round(advice.confidence * 100) %>% sure · about <%= inr(advice.est_cost) %> to repair<%= advice.value != null ? ' · still worth about ' + inr(advice.value) : '' %></p>
+      <ul class="mt-3 space-y-1 text-sm text-slate-300 list-disc pl-4"><% for (const r of advice.reasons) { %><li><%= r %></li><% } %></ul>
+    </div>
+    <% } %>
+
+    <% if (typeof repairJobs !== 'undefined' && repairJobs) { %><%- await include('_jobs_panel', { jobsAssetId: a.id }) %><% } %>
+
+    <div class="<%= card %>">
+      <h2 class="font-heading font-semibold text-white mb-1 flex items-center gap-2"><i data-lucide="refresh-cw" class="w-4 h-4 text-blue-400"></i>Update condition</h2>
+      <% if (typeof repairJobs !== 'undefined' && repairJobs && repairJobs.open) { %>
+        <p class="text-sm text-slate-400 mt-2">Repair job <a href="<%= hams_url('/repairs/jobs/' + repairJobs.open.id) %>" class="text-blue-400 hover:underline">#<%= repairJobs.open.id %></a> is open (<%= repairJobs.open.stage_label %>): move it on from the job and the condition follows.</p>
+      <% } else if (a.assigned_to) { %>
+        <p class="text-sm text-slate-400 mt-2">Checked out to <b class="text-slate-200"><%= a.assigned_name || 'someone' %></b>. Check it in first from the <a href="<%= hams_url('/assets/' + a.id) %>" class="text-blue-400 hover:underline">asset page</a>: choose the condition Damaged or Needs repair there and it is marked here too.</p>
+      <% } else if (!canAct) { %>
+        <p class="text-sm text-slate-400 mt-2">Only the Asset Management Team or the location SPOC for <%= a.site || 'this site' %> can change it.</p>
+      <% } else if (!next.length) { %>
+        <p class="text-sm text-slate-400 mt-2">Scrapped is final.</p>
+      <% } else { %>
+      <p class="text-xs text-slate-500 mb-4">Saved with the date, your name, the location and the remarks. Stock Inventory follows at once.</p>
+      <form method="POST" action="<%= hams_url('/repairs/assets/' + a.id + '/status') %>" x-data="repairForm()" class="space-y-4"><%- csrf_field %>
+        <div class="flex flex-wrap gap-2">
+          <% for (const s of next) { const N = STATUSES[s]; %>
+          <label class="cursor-pointer">
+            <input type="radio" name="status" value="<%= s %>" x-model="status" class="peer sr-only" required>
+            <span class="block px-4 py-2 rounded-xl border text-sm border-white/10 text-slate-300 <%= picked[N.color] %>"><%= N.label %></span>
+          </label>
+          <% } %>
+        </div>
+        <% for (const s of next) { %><p x-show="status === '<%= s %>'" x-cloak class="text-xs text-slate-400"><%= hint[s] %></p><% } %>
+        <% if (typeof ISSUES !== 'undefined' && ISSUES.length) { %>
+        <div x-show="status === 'faulty' || status === 'under_repair'" x-cloak>
+          <label class="block text-xs text-slate-500 mb-1">Issue</label>
+          <select name="issue_type" x-model="issue" class="<%= field %> md:w-72">
+            <option value="">Choose the issue</option>
+            <% for (const i of ISSUES) { %><option value="<%= i.id %>"><%= i.name %></option><% } %>
+            <option value="__other">Others (type it)</option>
+          </select>
+          <div x-show="issue === '__other'" x-cloak class="mt-2">
+            <input type="text" name="issue_other" maxlength="120" :required="issue === '__other'" :disabled="issue !== '__other'" class="<%= field %> md:w-96" placeholder="Describe the issue">
+            <p class="text-[11px] text-slate-500 mt-1">Saved with the fault, and sent for review so it can be added to this list.</p>
+          </div>
+        </div>
+        <% } %>
+        <div>
+          <label class="block text-xs text-slate-500 mb-1">Remarks <span x-show="status === 'faulty' && !issue" class="text-rose-300">(required: what is wrong?)</span></label>
+          <textarea name="remarks" rows="3" maxlength="1000" x-model="remarks" @input.debounce.400ms="suggest()" :required="status === 'faulty' && !issue" class="<%= field %>" placeholder="e.g. battery drains in an hour, screen flickers, keys not working"></textarea>
+          <div x-show="tag && (status === 'faulty' || status === 'under_repair')" x-cloak class="mt-2 text-xs text-violet-300 flex flex-wrap items-center gap-2">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i><span x-text="tag ? 'AI tag: ' + tag.label + (tag.confidence ? ' (' + Math.round(tag.confidence * 100) + '% sure)' : '') : ''"></span>
+          </div>
+        </div>
+        <div x-show="status === 'faulty' || status === 'under_repair'" x-cloak>
+          <label class="block text-xs text-slate-500 mb-1">Fault type</label>
+          <select name="fault_category" class="<%= field %> md:w-72">
+            <option value="">Let the AI tag it</option>
+            <% for (const [k, v] of Object.entries(CATEGORIES)) { %><option value="<%= k %>"><%= v %></option><% } %>
+          </select>
+          <p class="text-[11px] text-slate-500 mt-1">Choosing one teaches the AI.</p>
+        </div>
+        <div x-show="status === 'under_repair' || status === 'repaired'" x-cloak class="grid md:grid-cols-2 gap-3">
+          <div><label class="block text-xs text-slate-500 mb-1">Repair vendor</label><input type="text" name="vendor" maxlength="150" class="<%= field %>" placeholder="In-house, or the vendor"></div>
+          <div x-show="status === 'repaired'"><label class="block text-xs text-slate-500 mb-1">Repair cost (₹)</label><input type="number" name="repair_cost" min="0" step="1" class="<%= field %>"></div>
+        </div>
+        <button class="px-4 py-2 rounded-xl text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white" :disabled="!status" :class="!status && 'opacity-50'">Save</button>
+      </form>
+      <% } %>
+    </div>
+
+    <div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
+      <div class="px-6 pt-5 pb-3"><h2 class="font-heading font-semibold text-white">Status history</h2></div>
+      <div class="overflow-x-auto"><table class="w-full min-w-[620px] text-sm">
+        <thead><tr class="text-left text-xs text-slate-500 uppercase border-y border-white/5"><th class="px-6 py-2.5">When</th><th class="px-6 py-2.5">Change</th><th class="px-6 py-2.5">Remarks</th><th class="px-6 py-2.5">By</th></tr></thead>
+        <tbody class="divide-y divide-white/5">
+          <% for (const ev of events) { const T = STATUSES[ev.to_status] || { label: ev.to_status, color: 'slate' }; %>
+          <tr>
+            <td class="px-6 py-3 text-slate-300 whitespace-nowrap"><%= formatDateTime(ev.created_at) %><div class="text-xs text-slate-500"><%= [ev.site, ev.location_name].filter(Boolean).join(' · ') %></div></td>
+            <td class="px-6 py-3"><span class="text-xs text-slate-500"><%= STATUSES[ev.from_status] ? STATUSES[ev.from_status].label : '—' %> →</span> <span class="px-2 py-0.5 rounded-lg bg-<%= T.color %>-500/10 text-<%= T.color %>-400 text-xs font-semibold"><%= T.label %></span>
+              <% if (ev.source === 'checkin') { %><div class="text-[11px] text-slate-500 mt-1">from a check-in</div><% } %></td>
+            <td class="px-6 py-3 text-xs text-slate-300 max-w-md"><%= ev.remarks || '' %>
+              <div class="text-slate-500 mt-0.5"><%= [ev.fault_category && CATEGORIES[ev.fault_category] + (ev.tag_source === 'ai' ? ' (AI' + (ev.tag_confidence ? ', ' + Math.round(ev.tag_confidence * 100) + '%' : '') + ')' : ''),
+                ev.vendor && 'Vendor: ' + ev.vendor, ev.repair_cost != null && 'Cost: ' + inr(ev.repair_cost), ev.advice && 'AI advice: ' + ev.advice.label].filter(Boolean).join(' · ') %></div></td>
+            <td class="px-6 py-3 text-slate-300 whitespace-nowrap"><%= ev.by_name || 'System' %></td>
+          </tr>
+          <% } %>
+          <% if (!events.length) { %><tr><td colspan="4" class="px-6 py-10 text-center text-slate-500">No changes recorded yet.</td></tr><% } %>
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+
+  <div class="space-y-6 min-w-0">
+    <div class="<%= card %>">
+      <h2 class="font-heading font-semibold text-white mb-3">Asset</h2>
+      <dl class="text-sm space-y-2">
+        <% for (const [k, val] of [['Model', a.model_number || a.name || '—'], ['Category', a.category || '—'], ['Vendor', a.vendor || '—'], ['Site', a.site || '—'], ['Location', a.location_name || '—'],
+          ['Stock status', a.status_label || a.status], ['Purchased', a.purchase_date ? formatDate(a.purchase_date) : '—'], ['Warranty to', a.warranty ? formatDate(a.warranty) : '—'], ['Assigned to', a.assigned_name || '—'],
+          ['In this condition since', a.condition_since ? formatDate(a.condition_since) : '—']]) { %>
+        <div class="flex justify-between gap-3"><dt class="text-slate-500"><%= k %></dt><dd class="text-slate-200 text-right break-words min-w-0"><%= val %></dd></div>
+        <% } %>
+      </dl>
+    </div>
+
+    <div class="<%= card %>">
+      <h2 class="font-heading font-semibold text-white mb-4">Lifecycle</h2>
+      <ol class="relative border-l border-white/10 ml-2 space-y-4">
+        <% for (const s of lifecycle) { %>
+        <li class="pl-5 relative">
+          <span class="absolute -left-[9px] top-0.5 w-4 h-4 rounded-full bg-hams-card border border-white/20 flex items-center justify-center"><i data-lucide="<%= stageIcon[s.stage] || 'circle' %>" class="w-2.5 h-2.5 text-slate-300"></i></span>
+          <div class="text-sm text-slate-200"><%= s.stage %></div>
+          <div class="text-xs text-slate-500"><%= formatDate(s.at) %><%= s.actor ? ' · ' + s.actor : '' %></div>
+          <% if (s.detail) { %><div class="text-xs text-slate-400 mt-0.5"><%= s.detail %></div><% } %>
+        </li>
+        <% } %>
+        <% if (!lifecycle.length) { %><li class="pl-5 text-sm text-slate-500">Nothing recorded yet.</li><% } %>
+      </ol>
+    </div>
+  </div>
+</div>
+
+<script>
+function repairForm() {
+  return {
+    status: '', remarks: '', tag: null, issue: '',
+    async suggest() {
+      const text = this.remarks.trim();
+      if (text.length < 3) { this.tag = null; return; }
+      try {
+        const r = await fetch('<%= hams_url('/repairs/api/tag') %>?text=' + encodeURIComponent(text), { headers: { Accept: 'application/json' } });
+        this.tag = r.ok ? await r.json() : null;
+      } catch (e) { this.tag = null; }
+      this.$nextTick(() => window.lucide && window.lucide.createIcons());
+    }
+  };
+}
+</script>

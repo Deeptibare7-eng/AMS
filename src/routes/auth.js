@@ -14,7 +14,7 @@ const totp = require('../core/totp');
 const { csrfProtect } = require('../middleware/csrf');
 const { loginRateLimit, clearAttempts } = require('../middleware/rateLimit');
 const { authRequired, currentUser } = require('../middleware/auth');
-const { hamsUrl, e, trimStr, isDefaultPassword } = require('../core/helpers');
+const { hamsUrl, absoluteUrl, e, trimStr, isDefaultPassword } = require('../core/helpers');
 const { validate } = require('../core/validator');
 
 const router = express.Router();
@@ -38,6 +38,7 @@ function completeLogin(req, user, flashMsg) {
     req.session.regenerate(err => {
       req.session.user_id = user.id;
       req.session.user_role = user.role || 'user';
+      req.session.joinee_login_check = true; // first page shows the SPOC new-joiner reminder
       req.flash('success', flashMsg);
       resolve();
     });
@@ -45,6 +46,17 @@ function completeLogin(req, user, flashMsg) {
 }
 
 const mfaIdentity = req => 'mfa:' + (req.session.mfa_user_id || '');
+
+// First page after sign-in: staff who can see assets start on the AI Dashboard; everyone else on
+// the usual home page (the classic dashboard stays at / and /dashboard).
+async function landing(user) {
+  try {
+    const authz = require('../services/authorizationService');
+    if (await authz.can('dashboard.view', user) && await authz.can('assets.view', user)
+      && await require('../services/moduleService').isEnabled('assets')) return hamsUrl('/ai/overview');
+  } catch (_) { /* fall back to the home page */ }
+  return hamsUrl('/');
+}
 
 // ─── Login ───
 router.get('/login', async (req, res, next) => {
@@ -84,7 +96,7 @@ router.post('/login', csrfProtect, loginRateLimit(), async (req, res, next) => {
     await clearAttempts(req.ip, email);
     await completeLogin(req, user, 'Welcome back, ' + e(user.name));
     await recordLogin(user.id);
-    res.redirect(hamsUrl('/'));
+    res.redirect(await landing(user));
   } catch (err) { next(err); }
 });
 
@@ -113,7 +125,7 @@ router.post('/login/mfa', csrfProtect, loginRateLimit(5, 15, mfaIdentity), async
       delete req.session.mfa_user_id;
       await completeLogin(req, user, 'MFA Verified. Welcome back!');
       await recordLogin(user.id);
-      return res.redirect(hamsUrl('/'));
+      return res.redirect(await landing(user));
     }
     req.flash('error', 'Invalid 2FA code');
     res.redirect(hamsUrl('/login/mfa'));
@@ -155,7 +167,7 @@ router.post('/login/mfa/setup', csrfProtect, loginRateLimit(5, 15, mfaIdentity),
     delete req.session.mfa_user_id;
     await completeLogin(req, user, 'MFA Verified. Welcome back!');
     await recordLogin(user.id);
-    res.redirect(hamsUrl('/'));
+    res.redirect(await landing(user));
   } catch (err) { next(err); }
 });
 
@@ -178,7 +190,7 @@ router.post('/forgot-password', csrfProtect, loginRateLimit(), async (req, res, 
         `INSERT INTO password_resets (email, token, expires_at) VALUES ($1, $2, NOW() + INTERVAL '1 hour')`,
         [email, hash]);
       // Email delivery requires SMTP config; reset link logged for administrators.
-      require('../core/logger').info(`Password reset link for ${email}: ${hamsUrl('/reset-password/' + token)}`);
+      require('../core/logger').info(`Password reset link for ${email}: ${absoluteUrl('/reset-password/' + token)}`);
     }
     req.flash('success', 'If an account exists for that email, a reset link has been sent.');
     res.redirect(hamsUrl('/forgot-password'));
@@ -242,7 +254,7 @@ router.get('/auth/oidc', async (req, res, next) => {
     const params = new URLSearchParams({
       response_type: 'code',
       client_id: await settings.get('identity', 'oidc_client_id', ''),
-      redirect_uri: await settings.get('identity', 'oidc_redirect_uri', hamsUrl('/auth/oidc/callback')),
+      redirect_uri: await settings.get('identity', 'oidc_redirect_uri', absoluteUrl('/auth/oidc/callback')),
       scope: await settings.get('identity', 'oidc_scopes', 'openid email profile'),
       state
     });

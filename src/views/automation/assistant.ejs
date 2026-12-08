@@ -1,0 +1,115 @@
+<%
+  const card = 'bg-hams-card border border-white/5 rounded-3xl p-6';
+  const fmt = n => Number(n || 0).toLocaleString('en-IN');
+  const pageUrl = p => '/ai/assistant?q=' + encodeURIComponent(q) + (p > 1 ? '&page=' + p : '');
+  const counts = r && r.counts ? [['In stock', r.counts.in_stock], ['Allocated', r.counts.allocated], ['Returned to client', r.counts.returned_to_client], ['Retired', r.counts.retired]] : [];
+%>
+<div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+  <div class="min-w-0">
+    <h1 class="font-heading text-2xl md:text-3xl font-bold text-white flex items-center gap-3"><i data-lucide="message-square-text" class="w-7 h-7 text-violet-400"></i>AI Assistant</h1>
+    <p class="text-sm text-slate-500 mt-1 max-w-3xl">Ask for assets in plain English. The assistant turns the question into the Hardware list's own filters (shown as chips below), and the list runs them with your access. It only finds assets: it never changes anything.</p>
+  </div>
+  <span class="px-3 py-1.5 rounded-xl text-xs font-medium border <%= ai.ready ? 'bg-violet-500/10 text-violet-300 border-violet-500/25' : 'bg-amber-500/10 text-amber-300 border-amber-500/25' %>">
+    <%= ai.ready ? 'Claude reads the question' : (ai.configured ? 'AI switched off: in-house reader' : 'Claude not set up: in-house reader') %>
+  </span>
+</div>
+
+<form method="GET" action="<%= hams_url('/ai/assistant') %>" x-data="{ busy: false, q: <%= JSON.stringify(q) %> }" @submit="if (q.trim().length < 3) { $event.preventDefault(); return; } busy = true" class="<%= card %> mb-6">
+  <label for="ask-q" class="block text-sm font-medium text-slate-200 mb-2">What are you looking for?</label>
+  <div class="flex flex-wrap gap-3">
+    <input id="ask-q" name="q" x-model="q" maxlength="200" autocomplete="off" placeholder="e.g. unassigned Dell laptops in Pune" class="flex-1 min-w-[16rem] px-4 py-3 rounded-2xl bg-hams-bg border border-white/10 text-white outline-none focus:border-violet-500" autofocus>
+    <button class="px-5 py-3 rounded-2xl text-sm font-medium bg-violet-600 hover:bg-violet-500 text-white inline-flex items-center gap-2 disabled:opacity-60" :disabled="busy || q.trim().length < 3">
+      <i data-lucide="search" class="w-4 h-4" x-show="!busy"></i>
+      <svg x-show="busy" x-cloak class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" class="opacity-25"></circle><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3"></path></svg>
+      <span x-text="busy ? 'Searching…' : 'Ask'">Ask</span>
+    </button>
+  </div>
+  <div class="flex flex-wrap items-center gap-2 mt-3 text-xs">
+    <span class="text-slate-500">Try:</span>
+    <% for (const e of EXAMPLES) { %>
+    <a href="<%= hams_url('/ai/assistant?q=' + encodeURIComponent(e)) %>" class="px-2.5 py-1 rounded-lg border border-white/10 text-slate-300 hover:text-white hover:border-violet-500/40" @click="busy = true; q = <%= JSON.stringify(e) %>"><%= e %></a>
+    <% } %>
+  </div>
+  <% if (!ai.ready) { %>
+  <p class="text-xs text-amber-300/80 mt-3"><%= ai.reason %> Questions are read by the in-house reader instead: it knows categories, makers, models, places, people, warranty and age, but not repair counts.</p>
+  <% } %>
+</form>
+
+<% if (error) { %>
+<div class="rounded-2xl border border-rose-500/30 bg-rose-500/10 text-rose-200 px-5 py-4 mb-6 flex items-start gap-3"><i data-lucide="circle-alert" class="w-5 h-5 shrink-0 mt-0.5"></i><div><%= error %></div></div>
+<% } else if (r && r.refused) { %>
+<div class="rounded-2xl border border-amber-500/30 bg-amber-500/10 text-amber-200 px-5 py-4 mb-6 flex items-start gap-3"><i data-lucide="hand" class="w-5 h-5 shrink-0 mt-0.5"></i><div><%= r.message %></div></div>
+<% } else if (r) { %>
+<div class="<%= card %> mb-6">
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div class="min-w-0">
+      <div class="text-xs text-slate-500 mb-1">
+        <% if (r.source === 'ai') { %>Read by Claude<%= r.cached ? ' (same question earlier: not asked again)' : '' %><% } else { %>Read by the in-house reader<% } %>
+      </div>
+      <% if (r.understood) { %><div class="text-white font-medium mb-2">“<%= r.understood %>”</div><% } %>
+      <div class="flex flex-wrap gap-2">
+        <% for (const c of r.chips) { %><span class="px-2.5 py-1 rounded-lg bg-violet-500/10 border border-violet-500/25 text-violet-200 text-xs"><%= c %></span><% } %>
+      </div>
+      <% for (const n of r.notes) { %><p class="text-xs text-amber-300/80 mt-2"><%= n %></p><% } %>
+      <% if (r.ai_error) { %><p class="text-xs text-amber-300/80 mt-2">Claude could not read it (<%= r.ai_error %>), so the in-house reader did.</p><% } %>
+    </div>
+    <div class="text-right">
+      <div class="text-3xl font-bold text-white"><%= fmt(r.total) %></div>
+      <div class="text-xs text-slate-500">asset<%= r.total === 1 ? '' : 's' %> match</div>
+      <% if (r.link) { %><a href="<%= hams_url(r.link) %>" class="mt-3 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-slate-200 inline-flex items-center gap-1.5"><i data-lucide="external-link" class="w-3.5 h-3.5"></i>Open in Hardware</a><% } %>
+    </div>
+  </div>
+  <% if (r.total) { %>
+  <div class="flex flex-wrap gap-4 mt-4 pt-4 border-t border-white/5 text-xs">
+    <% for (const [l, n] of counts) { %><div><span class="text-slate-500"><%= l %></span> <span class="text-slate-200 font-medium"><%= fmt(n) %></span></div><% } %>
+  </div>
+  <% } %>
+</div>
+
+<% if (!r.items.length) { %>
+<div class="<%= card %> text-center py-12">
+  <i data-lucide="search-x" class="w-10 h-10 text-slate-600 mx-auto mb-3"></i>
+  <div class="text-white font-medium">No assets match</div>
+  <p class="text-sm text-slate-500 mt-1">Try fewer conditions, or check the chips above: a value marked “left out” wasn't found in the register.</p>
+</div>
+<% } else { %>
+<div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
+  <div class="overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="text-left text-[11px] uppercase tracking-wider text-slate-500 border-b border-white/5">
+        <tr><th class="px-4 py-3">Asset</th><th class="px-4 py-3">Model</th><th class="px-4 py-3">Serial</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Assigned to</th><th class="px-4 py-3">Site</th><th class="px-4 py-3">Bought</th><th class="px-4 py-3">Warranty ends</th></tr>
+      </thead>
+      <tbody class="divide-y divide-white/5">
+        <% for (const a of r.items) { %>
+        <tr class="hover:bg-white/[0.02]">
+          <td class="px-4 py-3"><a href="<%= hams_url('/assets/' + a.id) %>" class="text-blue-400 hover:text-blue-300 font-medium"><%= a.asset_tag || ('#' + a.id) %></a><div class="text-xs text-slate-500"><%= a.category || '' %></div></td>
+          <td class="px-4 py-3 text-slate-300"><%= (a.maker && a.model && String(a.model).toLowerCase().startsWith(String(a.maker).toLowerCase()) ? a.model : [a.maker, a.model].filter(Boolean).join(' ')) || a.name || '—' %></td>
+          <td class="px-4 py-3 text-slate-400 font-mono text-xs"><%= a.serial || '—' %></td>
+          <td class="px-4 py-3 text-slate-300"><%= a.status || '—' %></td>
+          <td class="px-4 py-3 text-slate-300"><%= a.holder || '—' %></td>
+          <td class="px-4 py-3 text-slate-400"><%= a.place || '—' %></td>
+          <td class="px-4 py-3 text-slate-400 whitespace-nowrap"><%= a.bought || '—' %></td>
+          <td class="px-4 py-3 text-slate-400 whitespace-nowrap"><%= a.warranty || '—' %></td>
+        </tr>
+        <% } %>
+      </tbody>
+    </table>
+  </div>
+  <% if (r.pages > 1) { %>
+  <div class="flex items-center justify-between px-4 py-3 border-t border-white/5 text-xs text-slate-400">
+    <span>Page <%= r.page %> of <%= fmt(r.pages) %></span>
+    <div class="flex gap-2">
+      <% if (r.page > 1) { %><a href="<%= hams_url(pageUrl(r.page - 1)) %>" class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200">Previous</a><% } %>
+      <% if (r.page < r.pages) { %><a href="<%= hams_url(pageUrl(r.page + 1)) %>" class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200">Next</a><% } %>
+    </div>
+  </div>
+  <% } %>
+</div>
+<% } %>
+<% } else { %>
+<div class="<%= card %> text-center py-12">
+  <i data-lucide="sparkles" class="w-10 h-10 text-violet-500/60 mx-auto mb-3"></i>
+  <div class="text-white font-medium">Ask a question to start</div>
+  <p class="text-sm text-slate-500 mt-1 max-w-xl mx-auto">For example a category and place (“laptops in Pune”), a state (“unassigned”, “in repair”), warranty (“expiring in 60 days”), age (“older than 4 years”) or repairs (“more than 2 repairs”).</p>
+</div>
+<% } %>

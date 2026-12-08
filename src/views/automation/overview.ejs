@@ -1,0 +1,177 @@
+<%
+  const card = 'bg-hams-card border border-white/5 rounded-3xl p-6';
+  const n = v => Number(v || 0).toLocaleString('en-IN');
+  const safe = v => JSON.stringify(v === undefined ? null : v).replace(/</g, '\\u003c');
+  const condCol = { New: 'sky', Good: 'emerald', Fair: 'yellow', Poor: 'orange', Damaged: 'rose' };
+  const ageOrder = ['0-1', '1-2', '2-3', '3-4', '4-5', '5+'];
+  const ageMax = Math.max(1, ...ageOrder.map(k => d.aging.age[k] || 0));
+  const statusTop = d.byStatus.slice(0, 8);
+  const statusRest = d.byStatus.slice(8).reduce((s, r) => s + r.n, 0);
+  const statusMax = Math.max(1, ...statusTop.map(r => r.n), statusRest);
+  const condTotal = Math.max(1, CONDITIONS.reduce((s, c) => s + (d.aging.condition[c] || 0), 0));
+  const bar = (v, max) => Math.max(2, Math.round(v / max * 100));
+%>
+<div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+  <div class="min-w-0">
+    <h1 class="font-heading text-2xl md:text-3xl font-bold text-white flex items-center gap-3"><i data-lucide="sparkles" class="w-7 h-7 text-violet-400"></i>AI Dashboard</h1>
+    <p class="text-sm text-slate-500 mt-1">The fleet at a glance: status, condition, age, recycling, and what needs attention next.</p>
+  </div>
+  <div class="flex flex-wrap gap-2">
+    <% if (canCreate) { %><a href="<%= hams_url('/ai/invoices') %>" class="px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-sm font-medium text-white inline-flex items-center gap-2"><i data-lucide="scan-text" class="w-4 h-4"></i>Upload invoices</a><% } %>
+    <% if (canCreate || canEdit) { %><a href="<%= hams_url('/ai/bulk') %>" class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200 inline-flex items-center gap-2"><i data-lucide="layers" class="w-4 h-4"></i>Bulk entry</a><% } %>
+    <a href="<%= hams_url('/ai/aging') %>" class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200 inline-flex items-center gap-2"><i data-lucide="hourglass" class="w-4 h-4"></i>Asset aging</a>
+  </div>
+</div>
+
+<!-- tiles -->
+<div class="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
+  <a href="<%= hams_url('/assets') %>" class="<%= card %> hover:border-white/10"><div class="text-xs text-slate-400">Total assets</div><div class="text-3xl font-bold text-white mt-1"><%= n(d.totals.active) %></div><div class="text-[11px] text-slate-500 mt-1"><%= n(d.totals.all_assets - d.totals.active) %> more retired / archived</div></a>
+  <div class="<%= card %>"><div class="text-xs text-slate-400">Deployed</div><div class="text-3xl font-bold text-blue-300 mt-1"><%= n(d.totals.deployed) %></div><div class="text-[11px] text-slate-500 mt-1">with people</div></div>
+  <div class="<%= card %>"><div class="text-xs text-slate-400">In stock</div><div class="text-3xl font-bold text-emerald-300 mt-1"><%= n(d.totals.in_stock) %></div><div class="text-[11px] text-slate-500 mt-1">available to deploy</div></div>
+  <a href="<%= hams_url('/ai/aging?suggestion=recycle') %>" class="<%= card %> hover:border-rose-500/30"><div class="text-xs text-slate-400">End of life</div><div class="text-3xl font-bold text-rose-300 mt-1"><%= n(d.eol.recycle) %></div><div class="text-[11px] text-slate-500 mt-1">suggested Recycle · <%= n(d.eol.replace_soon) %> replace soon</div></a>
+  <div class="<%= card %>"><div class="text-xs text-slate-400">Green recycled</div><div class="text-3xl font-bold text-emerald-300 mt-1"><%= n(d.recycled.n) %></div><div class="text-[11px] text-slate-500 mt-1"><%= n(d.recycled.this_year) %> this year · <%= n(d.recycled.this_month) %> this month</div></div>
+</div>
+
+<!-- briefing -->
+<div class="mb-6 bg-hams-card border border-violet-500/20 rounded-3xl p-6" x-data="briefingCard()">
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div>
+      <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="sparkles" class="w-4 h-4 text-violet-300"></i>Today's briefing</h2>
+      <p class="text-xs text-slate-500 mt-0.5" x-text="brief ? 'Written by ' + brief.model + (brief.by ? ' for ' + brief.by : '') + ' on ' + brief.date + ' from the numbers on this page.' : 'Claude reads the numbers on this page and says what to do first.'"></p>
+    </div>
+    <% if (d.briefingReady !== false && d.claude) { %>
+    <button type="button" @click="run(!!brief)" :disabled="busy" class="px-4 py-2 rounded-xl bg-violet-600/80 hover:bg-violet-500 text-sm text-white disabled:opacity-50 inline-flex items-center gap-2">
+      <i data-lucide="loader-circle" class="w-4 h-4 animate-spin" x-show="busy"></i><span x-text="busy ? 'Writing…' : (brief ? 'Write again' : 'Write briefing')"></span>
+    </button>
+    <% } else { %>
+    <a href="<%= hams_url('/settings/ai') %>" class="text-xs text-amber-300 hover:underline"><%= d.claude && d.briefingReason ? d.briefingReason : 'Set up Claude to get a daily briefing' %></a>
+    <% } %>
+  </div>
+  <ul class="mt-4 space-y-2 text-sm text-slate-200" x-show="brief" x-cloak>
+    <template x-for="(l, i) in lines()" :key="i"><li class="flex gap-2"><span class="text-violet-300 mt-0.5">•</span><span x-text="l"></span></li></template>
+  </ul>
+  <p class="mt-3 text-sm text-rose-300" x-text="err" x-show="err"></p>
+</div>
+
+<%- await include('./_insights_card') %>
+
+<div class="grid lg:grid-cols-3 gap-6 mb-6">
+  <!-- by status -->
+  <div class="<%= card %>">
+    <h2 class="font-heading font-semibold text-white mb-4">By status</h2>
+    <div class="space-y-2.5">
+      <% for (const r of statusTop) { %>
+      <div><div class="flex justify-between text-xs mb-1"><span class="text-slate-300 truncate pr-2"><%= r.k %></span><span class="text-slate-400"><%= n(r.n) %></span></div>
+        <div class="h-2 rounded-full bg-white/5"><div class="h-2 rounded-full <%= /recycl/i.test(r.k) ? 'bg-emerald-400' : /retir|dispos|lost|stolen/i.test(r.k) ? 'bg-slate-400' : /repair|fault|damag|broken/i.test(r.k) ? 'bg-rose-400' : 'bg-blue-400' %>" style="width: <%= bar(r.n, statusMax) %>%"></div></div></div>
+      <% } %>
+      <% if (statusRest) { %><div><div class="flex justify-between text-xs mb-1"><span class="text-slate-500">Other statuses</span><span class="text-slate-500"><%= n(statusRest) %></span></div><div class="h-2 rounded-full bg-white/5"><div class="h-2 rounded-full bg-slate-400" style="width: <%= bar(statusRest, statusMax) %>%"></div></div></div><% } %>
+    </div>
+  </div>
+
+  <!-- by condition -->
+  <div class="<%= card %>">
+    <h2 class="font-heading font-semibold text-white mb-1">By condition</h2>
+    <p class="text-[11px] text-slate-500 mb-4">Assets in use or in stock. <%= n(d.aging.inferred) %> inferred until recorded.</p>
+    <div class="flex h-3 rounded-full overflow-hidden mb-4">
+      <% for (const c of CONDITIONS) { if (!d.aging.condition[c]) continue; %><div class="bg-<%= condCol[c] %>-400" style="width: <%= (d.aging.condition[c] / condTotal * 100).toFixed(2) %>%" title="<%= c %>"></div><% } %>
+    </div>
+    <div class="space-y-2">
+      <% for (const c of CONDITIONS) { %>
+      <a href="<%= hams_url('/ai/aging?condition=' + c) %>" class="flex items-center justify-between text-sm hover:bg-white/[0.03] rounded-lg px-1 py-0.5">
+        <span class="flex items-center gap-2 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-<%= condCol[c] %>-400"></span><%= c %></span>
+        <span class="text-slate-400"><%= n(d.aging.condition[c]) %> <span class="text-slate-600 text-xs">(<%= Math.round((d.aging.condition[c] || 0) / condTotal * 100) %>%)</span></span>
+      </a>
+      <% } %>
+    </div>
+  </div>
+
+  <!-- by age -->
+  <div class="<%= card %>">
+    <h2 class="font-heading font-semibold text-white mb-1">By age</h2>
+    <p class="text-[11px] text-slate-500 mb-4">Years since purchase.</p>
+    <div class="flex items-end gap-2 h-40">
+      <% for (const k of ageOrder) { const v = d.aging.age[k] || 0; %>
+      <div class="flex-1 flex flex-col items-center justify-end h-full">
+        <div class="text-[10px] text-slate-400 mb-1"><%= n(v) %></div>
+        <div class="w-full rounded-t-lg <%= k === '5+' ? 'bg-rose-400' : k === '4-5' ? 'bg-amber-400' : 'bg-blue-400' %>" style="height: <%= bar(v, ageMax) %>%"></div>
+        <div class="text-[11px] text-slate-500 mt-1"><%= k %></div>
+      </div>
+      <% } %>
+    </div>
+  </div>
+</div>
+
+<div class="mb-6"><%- await include('./_idle_widget') %></div>
+
+<div class="grid lg:grid-cols-3 gap-6">
+  <!-- end of life -->
+  <div class="lg:col-span-2 bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
+    <div class="px-6 pt-5 pb-3 flex flex-wrap items-center justify-between gap-2">
+      <h2 class="font-heading font-semibold text-white">End of life: oldest first</h2>
+      <div class="flex gap-2 text-xs">
+        <% for (const k of ['recycle', 'replace_soon', 'needs_repair']) { const s = SUGGESTIONS[k]; %>
+        <a href="<%= hams_url('/ai/aging?suggestion=' + k) %>" class="px-2.5 py-1 rounded-lg bg-<%= s.color %>-500/10 text-<%= s.color %>-300 hover:underline"><%= s.label %>: <%= n(d.aging.suggestion[k]) %></a>
+        <% } %>
+      </div>
+    </div>
+    <div class="overflow-x-auto"><table class="w-full min-w-[640px] text-sm">
+      <thead><tr class="text-left text-xs text-slate-500 border-y border-white/5"><th class="px-6 py-2 font-medium">Asset</th><th class="px-6 py-2 font-medium">Purchased</th><th class="px-6 py-2 font-medium">Condition</th><th class="px-6 py-2 font-medium">Suggested</th><th class="px-6 py-2 font-medium">Why</th></tr></thead>
+      <tbody>
+        <% if (!d.eol.top.length) { %><tr><td colspan="5" class="px-6 py-6 text-slate-500">Nothing at end of life.</td></tr><% } %>
+        <% for (const r of d.eol.top) { const s = SUGGESTIONS[r.suggestion]; %>
+        <tr class="border-b border-white/5">
+          <td class="px-6 py-2.5"><a href="<%= hams_url('/assets/' + r.id) %>" class="text-white hover:underline"><%= r.asset_tag %></a><div class="text-xs text-slate-500"><%= r.model_number || r.name %></div></td>
+          <td class="px-6 py-2.5 text-slate-300 whitespace-nowrap"><%= r.purchase_date %></td>
+          <td class="px-6 py-2.5 text-slate-300"><%= r.cond %><%= r.inferred ? '*' : '' %></td>
+          <td class="px-6 py-2.5"><span class="px-2 py-0.5 rounded-lg text-xs bg-<%= s.color %>-500/15 text-<%= s.color %>-300"><%= s.label %></span></td>
+          <td class="px-6 py-2.5 text-xs text-slate-400"><%= r.reason %></td>
+        </tr>
+        <% } %>
+      </tbody>
+    </table></div>
+  </div>
+
+  <div class="space-y-6">
+    <!-- warranty -->
+    <div class="<%= card %>">
+      <h2 class="font-heading font-semibold text-white mb-1 flex items-center gap-2"><i data-lucide="shield-alert" class="w-4 h-4 text-amber-300"></i>Warranty alerts</h2>
+      <p class="text-xs text-slate-500 mb-3"><span class="text-amber-300"><%= n(d.warranty.soon) %></span> end in the next 30 days · <%= n(d.warranty.lapsed) %> ended in the last 30 days</p>
+      <ul class="space-y-2 text-sm">
+        <% if (!d.warranty.rows.length) { %><li class="text-slate-500">No warranties ending soon.</li><% } %>
+        <% for (const r of d.warranty.rows) { %>
+        <li class="flex justify-between gap-2"><a href="<%= hams_url('/assets/' + r.id) %>" class="text-slate-200 hover:underline truncate"><%= r.asset_tag %> <span class="text-slate-500 text-xs"><%= r.assigned_name || '' %></span></a><span class="text-xs shrink-0 <%= r.days_left <= 7 ? 'text-rose-300' : 'text-amber-300' %>"><%= r.days_left === 0 ? 'today' : r.days_left + ' d' %></span></li>
+        <% } %>
+      </ul>
+      <p class="mt-3 text-[11px] text-slate-500">A daily in-app alert goes to admins and asset managers (time set under Settings &gt; Automation).</p>
+    </div>
+    <!-- AI activity -->
+    <div class="<%= card %>">
+      <h2 class="font-heading font-semibold text-white mb-3">AI activity (30 days)</h2>
+      <div class="grid grid-cols-2 gap-3 text-sm">
+        <div class="rounded-2xl bg-white/[0.03] p-3"><div class="text-xs text-slate-500">Documents read</div><div class="text-lg font-semibold text-white"><%= n(d.ai.docs) %></div></div>
+        <a href="<%= hams_url('/ai/invoices') %>" class="rounded-2xl bg-white/[0.03] p-3 hover:bg-white/[0.06]"><div class="text-xs text-slate-500">Waiting for review</div><div class="text-lg font-semibold <%= d.ai.waiting ? 'text-amber-300' : 'text-white' %>"><%= n(d.ai.waiting) %></div></a>
+        <div class="rounded-2xl bg-white/[0.03] p-3"><div class="text-xs text-slate-500">Assets from invoices</div><div class="text-lg font-semibold text-white"><%= n(d.ai.assets_created) %></div></div>
+        <div class="rounded-2xl bg-white/[0.03] p-3"><div class="text-xs text-slate-500">Recycled from certificates</div><div class="text-lg font-semibold text-white"><%= n(d.ai.assets_recycled) %></div></div>
+      </div>
+      <% if (!d.claude) { %><p class="mt-3 text-xs text-amber-300">Claude is not set up: <a class="underline" href="<%= hams_url('/settings/ai') %>">how to add the API key</a>.</p><% } %>
+    </div>
+  </div>
+</div>
+
+<script>
+function briefingCard() {
+  return {
+    brief: <%- safe(brief) %>, busy: false, err: '',
+    lines() { return this.brief ? String(this.brief.text).split('\n').map(l => l.replace(/^\s*[-•*]\s*/, '').trim()).filter(Boolean) : []; },
+    async run(refresh) {
+      this.busy = true; this.err = '';
+      try {
+        const r = await fetch('<%= hams_url('/ai/overview/briefing') %>', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ _csrf: '<%= csrf_token %>', refresh }) });
+        const j = await r.json();
+        if (r.ok) this.brief = j; else this.err = (j.error && j.error.message) || j.error || 'Could not write the briefing.';
+      } catch (e) { this.err = 'Could not reach the server.'; }
+      this.busy = false;
+    }
+  };
+}
+</script>

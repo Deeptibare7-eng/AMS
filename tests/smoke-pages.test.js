@@ -18,10 +18,10 @@ const PAGES = [
   '/settings/notifications', '/settings/monitoring', '/settings/report-schedules', '/settings/api-tokens',
   '/settings/automations', '/settings/ai'
 ];
-// Not 200 by design (same before the AI layer).
+// Not 200 by design (same before the AI layer). /location-workspace is set below: 403 while the
+// test database has no sites yet, else 200 (other tests add sites).
 const EXPECTED = {
-  '/inventory': 302, '/users/departments': 302, '/settings': 302,
-  '/location-workspace': 403 // empty test database: no sites yet
+  '/inventory': 302, '/users/departments': 302, '/settings': 302
 };
 
 test('existing pages render with AI off and on', async t => {
@@ -44,7 +44,8 @@ test('existing pages render with AI off and on', async t => {
   await browser.login(admin.email, password);
   const asset = await db.get('SELECT id FROM assets WHERE deleted_at IS NULL ORDER BY id LIMIT 1');
   assert.ok(asset, 'the test database needs at least one asset (seed adds three)');
-  const urls = [...PAGES.map(p => [p, 200]), ...Object.entries(EXPECTED)];
+  const sites = (await require('../src/services/locationSpocService').sitesFor(admin)).sites.length;
+  const urls = [...PAGES.map(p => [p, 200]), ...Object.entries(EXPECTED), ['/location-workspace', sites ? 200 : 403]];
 
   const settings = require('../src/services/settingsService');
   const setCaps = async on => {

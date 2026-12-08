@@ -17,6 +17,8 @@ const audit = require('./auditService');
 const assetService = require('./assetService');
 const inventoryWorkflow = require('./inventoryWorkflowService');
 const stock = require('./stockSiteService');
+const lifecycle = require('./assetLifecycleService');
+const healthScore = require('../ai/repairs/health');
 const { HttpError, intOr } = require('../core/helpers');
 
 const LAPTOP_CATEGORY = 'Laptop';
@@ -71,16 +73,18 @@ function ruleFor(designation) {
 // Laptops the agent may draft: available and unassigned, in a site's stock per Machine Name, and
 // usable (not returned to client, reserved, faulty or old — see stockSiteService). The joinee's
 // office location maps to the same site, so Asset Location (where it was bought) is not used.
+// Faulty & Repairs: never a Faulty, Under Repair, Repaired or Scrapped laptop, nor one in Poor health.
 async function laptopPool(q) {
+  const h = await require('./repairs/repo').forJoinees();
   const rows = await q.query(
-    `SELECT a.id, a.asset_tag, a.model_number, ${stock.LAPTOP_COLUMNS}
-       FROM assets a JOIN asset_categories c ON a.category_id = c.id
-      WHERE c.name = $1 AND a.deleted_at IS NULL AND a.assigned_to IS NULL AND LOWER(a.status) = 'available'`,
+    `SELECT a.id, a.asset_tag, a.model_number, ${stock.LAPTOP_COLUMNS}, ${h.select}
+       FROM assets a JOIN asset_categories c ON a.category_id = c.id ${h.join}
+      WHERE c.name = $1 AND a.deleted_at IS NULL AND a.assigned_to IS NULL AND LOWER(a.status) = 'available' ${h.where}`,
     [LAPTOP_CATEGORY]);
   return rows
     .map(r => ({ id: r.id, tag: r.asset_tag, model: r.model_number || 'Unknown model',
-      premium: PREMIUM_PATTERN.test(r.model_number || ''), info: stock.describeLaptop(r) }))
-    .filter(l => l.info.usable);
+      premium: PREMIUM_PATTERN.test(r.model_number || ''), info: stock.describeLaptop(r), health: healthScore.score(r) }))
+    .filter(l => l.info.usable && l.health.band !== 'poor');
 }
 
 async function usableLaptopsBySite() {
@@ -96,7 +100,10 @@ async function usableLaptopsBySite() {
 function pickLaptop(pool, patterns, site, taken, currentId) {
   if (!site) return null;
   const here = pool.filter(l => l.info.site === site && !taken.has(l.id));
-  return (currentId && here.find(l => l.id === currentId)) || stock.rankLaptops(here, patterns)[0] || null;
+  // Healthiest first (Faulty & Repairs health: Good before Watch), then the usual order.
+  const ranked = stock.rankLaptops(here, patterns);
+  const healthiest = ranked.filter(l => !l.health || l.health.band === 'good').concat(ranked.filter(l => l.health && l.health.band !== 'good'));
+  return (currentId && here.find(l => l.id === currentId)) || healthiest[0] || null;
 }
 
 // Headphone rows still free to draft at the joinee's location: available_qty
@@ -113,7 +120,7 @@ async function pickHeadphone(t, patterns, excludeJoineeId, locationId) {
          AND a.available_qty > (
            SELECT COUNT(*) FROM new_joinees nj
             WHERE nj.draft_headphone_accessory_id = a.id
-              AND nj.allocation_status = 'draft' AND nj.id <> $3)
+              AND nj.allocation_status IN ('draft', 'approving') AND nj.id <> $3)
        ORDER BY a.id LIMIT 1`,
       [HEADPHONE_CATEGORY, `%${p}%`, excludeJoineeId, locationId]);
     if (row) return row.id;
@@ -136,11 +143,11 @@ async function joineesNeedingDraft(q, pool, lock = false) {
               OR EXISTS (SELECT 1 FROM accessories ac WHERE ac.id = nj.draft_headphone_accessory_id
                            AND ac.location_id IS DISTINCT FROM nj.location_id))) AS headphone_redo
        FROM new_joinees nj LEFT JOIN locations l ON l.id = nj.location_id
-      WHERE nj.allocation_status IN ('pending', 'draft')
+      WHERE nj.allocation_status IN ('pending', 'draft') AND nj.draft_source <> 'manual'
       ORDER BY nj.id${lock ? ' FOR UPDATE OF nj SKIP LOCKED' : ''}`, [HEADPHONE_CATEGORY]);
   if (!rows.length) return [];
   const drafted = new Set((await q.query(
-    `SELECT draft_laptop_asset_id AS id FROM new_joinees WHERE allocation_status = 'draft' AND draft_laptop_asset_id IS NOT NULL`)).map(r => r.id));
+    `SELECT draft_laptop_asset_id AS id FROM new_joinees WHERE allocation_status IN ('draft', 'approving') AND draft_laptop_asset_id IS NOT NULL`)).map(r => r.id));
   const siteOfLaptop = new Map(pool.map(l => [l.id, l.info.site]));
   const free = new Map();
   for (const l of pool) if (!drafted.has(l.id)) free.set(l.info.site, (free.get(l.info.site) || 0) + 1);
@@ -174,7 +181,7 @@ function ensureDrafts() {
       // Laptops held by drafts this pass leaves alone.
       const redo = new Set(todo.map(j => j.id));
       const taken = new Set((await t.query(
-        `SELECT id, draft_laptop_asset_id FROM new_joinees WHERE allocation_status = 'draft' AND draft_laptop_asset_id IS NOT NULL`))
+        `SELECT id, draft_laptop_asset_id FROM new_joinees WHERE allocation_status IN ('draft', 'approving') AND draft_laptop_asset_id IS NOT NULL`))
         .filter(r => !redo.has(r.id)).map(r => r.draft_laptop_asset_id));
       for (const j of todo) {
         const rule = ruleFor(j.designation);
@@ -183,14 +190,18 @@ function ensureDrafts() {
         const headphoneId = await pickHeadphone(t, rule.headphones, j.id, j.location_id);
         const note = laptop ? `Agent draft — ${rule.label} · ${laptop.info.summary} (${j.site} stock)`
           : `Agent draft — ${rule.label} · ${j.site ? `no usable laptop left in ${j.site} stock` : `"${j.location_name || 'no location'}" has no stock site`}`;
-        await t.run(
+        // Never over a person's choice (draft_source 'manual') or a running approval; the version
+        // bump makes any review screen opened on the old draft refuse to approve it.
+        const r = await t.run(
           `UPDATE new_joinees
               SET draft_laptop_asset_id = $1, draft_headphone_accessory_id = $2,
-                  draft_note = $3, draft_generated_at = CURRENT_TIMESTAMP,
-                  allocation_status = 'draft', updated_at = CURRENT_TIMESTAMP
-            WHERE id = $4`,
+                  draft_note = $3, draft_generated_at = CURRENT_TIMESTAMP, draft_source = 'agent',
+                  allocation_status = 'draft', version = version + 1, updated_at = CURRENT_TIMESTAMP
+            WHERE id = $4 AND draft_source <> 'manual' AND allocation_status IN ('pending', 'draft')
+              AND (draft_laptop_asset_id IS DISTINCT FROM $1 OR draft_headphone_accessory_id IS DISTINCT FROM $2
+                   OR allocation_status = 'pending')`,
           [laptop ? laptop.id : null, headphoneId, note.slice(0, 255), j.id]);
-        drafted += 1;
+        if (r.rowCount) drafted += 1;
       }
     });
     return drafted;
@@ -206,7 +217,9 @@ async function listJoinees() {
             la.custom_fields_data->>'Machine Name' AS laptop_machine, la.custom_fields_data->>'Processor' AS laptop_cpu,
             la.custom_fields_data->>'RAM Size (GB)' AS laptop_ram, TO_CHAR(la.warranty_expiry, 'YYYY-MM-DD') AS laptop_warranty, la.notes AS laptop_notes,
             hp.name AS headphone_name, hp.model_number AS headphone_model,
-            ab.name AS allocated_by_name,
+            ab.name AS allocated_by_name, ed.name AS edited_by_name,
+            CASE WHEN ju.email LIKE '%@pending-email.invalid' THEN NULL ELSE ju.email END AS joinee_email,
+            (la.id IS NOT NULL AND la.deleted_at IS NULL AND la.assigned_to IS NULL AND LOWER(la.status) = 'available') AS laptop_free,
             (SELECT STRING_AGG(ls.name, ', ' ORDER BY ls.name) FROM location_spocs ls WHERE ls.location_id = nj.location_id) AS spoc_names,
             em.status AS email_status, em.error AS email_error, em.created_at AS email_at, em.to_email AS email_to
        FROM new_joinees nj
@@ -217,6 +230,8 @@ async function listJoinees() {
        LEFT JOIN assets la ON nj.draft_laptop_asset_id = la.id
        LEFT JOIN accessories hp ON nj.draft_headphone_accessory_id = hp.id
        LEFT JOIN users ab ON nj.allocated_by = ab.id
+       LEFT JOIN users ed ON nj.details_edited_by = ed.id
+       LEFT JOIN users ju ON nj.user_id = ju.id
       ORDER BY nj.allocation_status = 'allocated', nj.date_of_joining DESC, nj.id`);
   // SPOC names: the office's (SPOC sheet) plus the site's (Location SPOCs page).
   const siteSpocs = {};
@@ -258,98 +273,326 @@ async function allocationOptions(locationIds = null) {
   };
 }
 
-// Engineer edits the agent's draft. Both picks are re-validated against live
-// availability so a stale form can't draft an already-taken item.
-async function updateDraft(id, data, actor) {
-  id = intOr(id);
-  const laptopId = intOr(data.laptop_asset_id, 0);
-  const headphoneId = intOr(data.headphone_accessory_id, 0);
-  const joinee = await db.get('SELECT * FROM new_joinees WHERE id = $1', [id]);
-  if (!joinee) throw new HttpError('New joinee not found.', 404);
-  if (joinee.allocation_status === 'allocated') {
-    throw new HttpError('Allocation is already finalized for this joinee.', 422);
-  }
-  if (laptopId > 0 && laptopId !== joinee.draft_laptop_asset_id) {
-    const row = await db.get(
-      `SELECT a.id, ${stock.LAPTOP_COLUMNS} FROM assets a JOIN asset_categories c ON a.category_id = c.id
-        WHERE a.id = $1 AND c.name = $2 AND a.deleted_at IS NULL
-          AND a.assigned_to IS NULL AND LOWER(a.status) = 'available'
-          AND a.id NOT IN (
-            SELECT draft_laptop_asset_id FROM new_joinees
-             WHERE draft_laptop_asset_id IS NOT NULL AND allocation_status = 'draft' AND id <> $3)`,
-      [laptopId, LAPTOP_CATEGORY, id]);
-    const loc = await db.get('SELECT name FROM locations WHERE id = $1', [joinee.location_id]);
-    const site = stock.siteOf(loc && loc.name);
-    const info = row ? stock.describeLaptop(row) : null;
-    if (!info) throw new HttpError('Selected laptop is no longer available (taken or drafted for someone else).', 422);
-    if (!info.usable || info.site !== site) {
-      throw new HttpError(`Selected laptop can't go to this joinee: ${info.why || `it is in ${info.site} stock, not ${site || 'the joinee\'s site'}`}.`, 422);
-    }
-  }
-  if (headphoneId > 0 && headphoneId !== joinee.draft_headphone_accessory_id) {
-    const ok = await db.get(
-      `SELECT 1 FROM accessories a JOIN asset_categories c ON a.category_id = c.id
-        WHERE a.id = $1 AND c.name = $2 AND a.deleted_at IS NULL AND a.available_qty > 0
-          AND a.location_id = $3`,
-      [headphoneId, HEADPHONE_CATEGORY, joinee.location_id]);
-    if (!ok) throw new HttpError('Selected headphones are not available at the joinee\'s location.', 422);
-  }
-  await db.run(
-    `UPDATE new_joinees
-        SET draft_laptop_asset_id = $1, draft_headphone_accessory_id = $2,
-            draft_note = $3, allocation_status = 'draft', updated_at = CURRENT_TIMESTAMP
-      WHERE id = $4`,
-    [laptopId > 0 ? laptopId : null, headphoneId > 0 ? headphoneId : null,
-      'Engineer-adjusted allocation', id]);
-  await audit.log(actor ? actor.id : null, 'JOINEE_DRAFT_UPDATED',
-    `Allocation draft updated for new joinee ${joinee.name} (${joinee.employee_id}).`);
-  return true;
+// ---------------- review: edit details / allocation, then approve ----------------
+//
+// Every change carries the version the reviewer opened. A stale version (someone else saved, the
+// agent re-drafted, or the joinee was already approved) is refused with 409, so an old screen,
+// a second tab or a double click can never overwrite newer details or approve something the
+// reviewer didn't see. Only the approved state is written as final (approved_snapshot).
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const STALE_APPROVAL = "allocation_status = 'approving' AND updated_at < CURRENT_TIMESTAMP - INTERVAL '10 minutes'";
+
+async function joineeHistory(q, joineeId, version, action, changes, actorId) {
+  await q.run(
+    `INSERT INTO new_joinee_history (joinee_id, version, action, changes, actor_id) VALUES ($1, $2, $3, $4, $5)`,
+    [joineeId, version, action, changes ? JSON.stringify(changes) : null, actorId || null]);
 }
 
-// Engineer approval: finalize via the existing checkout/assignment writers so
-// every downstream tab (Assets, Accessories, ledger, audit) stays in sync.
-// The laptop checkout re-validates availability inside its own transaction.
-async function approveAllocation(id, actor) {
-  id = intOr(id);
-  const joinee = await db.get('SELECT * FROM new_joinees WHERE id = $1', [id]);
-  if (!joinee) throw new HttpError('New joinee not found.', 404);
-  if (joinee.allocation_status === 'allocated') {
-    throw new HttpError('Allocation is already finalized for this joinee.', 422);
+async function staleError(q, j) {
+  const by = j.details_edited_by ? await q.get('SELECT name FROM users WHERE id = $1', [j.details_edited_by]) : null;
+  return new HttpError(`These details were changed after you opened them (now version ${j.version}${by ? `, last edited by ${by.name}` : ''}). ` +
+    'Reload to see the latest details, then make your change again.', 409);
+}
+
+async function finalizedError(q, j) {
+  if (j.allocation_status === 'approving') return new HttpError(`${j.name}'s allocation is being approved right now. Reload in a moment.`, 409);
+  const by = j.allocated_by ? await q.get('SELECT name FROM users WHERE id = $1', [j.allocated_by]) : null;
+  return new HttpError(`${j.name} was already approved and allocated${by ? ` by ${by.name}` : ''}` +
+    `${j.allocated_at ? ` on ${new Date(j.allocated_at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}. The approved record can't be changed.`, 409);
+}
+
+// Laptop the reviewer picked: free, not drafted for another joinee, usable, in the joinee's site stock.
+async function assertLaptopFor(q, laptopId, joineeId, site) {
+  const row = await q.get(
+    `SELECT a.id, ${stock.LAPTOP_COLUMNS} FROM assets a JOIN asset_categories c ON a.category_id = c.id
+      WHERE a.id = $1 AND c.name = $2 AND a.deleted_at IS NULL
+        AND a.assigned_to IS NULL AND LOWER(a.status) = 'available'
+        AND a.id NOT IN (
+          SELECT draft_laptop_asset_id FROM new_joinees
+           WHERE draft_laptop_asset_id IS NOT NULL AND allocation_status IN ('draft', 'approving') AND id <> $3)`,
+    [laptopId, LAPTOP_CATEGORY, joineeId]);
+  const info = row ? stock.describeLaptop(row) : null;
+  if (!info) throw new HttpError('Selected laptop is no longer available (taken or drafted for someone else).', 422);
+  if (!info.usable || info.site !== site) {
+    throw new HttpError(`Selected laptop can't go to this joinee: ${info.why || `it is in ${info.site} stock, not ${site || 'the joinee\'s site'}`}.`, 422);
   }
-  // A laptop is required. Headphones are allocated when drafted; when none is
-  // available at the location the laptop can still go out (headphones follow later).
-  if (!joinee.draft_laptop_asset_id) {
-    throw new HttpError('Pick a laptop before allocating.', 422);
+  // Faulty & Repairs: not a Faulty, Under Repair, Repaired, Scrapped or Poor-health laptop.
+  if (!(await laptopPool(q)).some(l => l.id === row.id)) {
+    throw new HttpError('Selected laptop can\'t go to a new joinee: it is faulty, under repair, repaired or in Poor health (Faulty & Repairs).', 422);
+  }
+}
+
+async function assertHeadphoneFor(q, headphoneId, joineeId, locationId) {
+  const ok = await q.get(
+    `SELECT 1 FROM accessories a JOIN asset_categories c ON a.category_id = c.id
+      WHERE a.id = $1 AND c.name = $2 AND a.deleted_at IS NULL AND a.location_id = $3
+        AND a.available_qty > (SELECT COUNT(*) FROM new_joinees nj WHERE nj.draft_headphone_accessory_id = a.id
+                                 AND nj.allocation_status IN ('draft', 'approving') AND nj.id <> $4)`,
+    [headphoneId, HEADPHONE_CATEGORY, locationId, joineeId]);
+  if (!ok) throw new HttpError('Selected headphones are not available at the joinee\'s location.', 422);
+}
+
+const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const idOrNull = v => { const n = intOr(v, 0); return n > 0 ? n : null; };
+
+// Saves a reviewer's edits (any of: name, email, designation, employment_status, date_of_joining,
+// location_id, laptop_asset_id, headphone_accessory_id, reviewer_notes) in one transaction.
+// opts.version: the version the reviewer saw (required for SPOC/review screens).
+// opts.allowedSites: for SPOCs, the sites a new location must belong to.
+async function saveReview(id, input, actor, { version = null, allowedSites = null } = {}) {
+  id = intOr(id);
+  const data = input || {};
+  return db.tx(async t => {
+    const j = await t.get(
+      `SELECT nj.*, l.name AS location_name, u.email AS user_email FROM new_joinees nj
+         LEFT JOIN locations l ON l.id = nj.location_id LEFT JOIN users u ON u.id = nj.user_id
+        WHERE nj.id = $1 FOR UPDATE OF nj`, [id]);
+    if (!j) throw new HttpError('New joinee not found.', 404);
+    if (j.allocation_status === 'allocated' || (j.allocation_status === 'approving' && !(await t.get(`SELECT 1 FROM new_joinees WHERE id = $1 AND ${STALE_APPROVAL}`, [id])))) {
+      throw await finalizedError(t, j);
+    }
+    if (version !== null && version !== undefined && version !== '' && Number(version) !== j.version) throw await staleError(t, j);
+
+    const next = {}, changes = {};
+    const set = (k, v, old) => { if (String(v ?? '') !== String(old ?? '')) { next[k] = v; changes[k] = [old ?? null, v ?? null]; } };
+
+    if (has(data, 'name')) {
+      const name = String(data.name || '').replace(/\s+/g, ' ').trim();
+      if (!name) throw new HttpError('Name is required.', 422);
+      set('name', name.slice(0, 255), j.name);
+    }
+    if (has(data, 'designation')) {
+      const d = String(data.designation || '').replace(/\s+/g, ' ').trim();
+      if (!d) throw new HttpError('Designation is required.', 422);
+      set('designation', canonicalDesignation(d).value.slice(0, 100), j.designation);
+    }
+    if (has(data, 'employment_status')) {
+      const s = employmentStatus(data.employment_status);
+      if (!s) throw new HttpError('Employment status must be Employee or Contractor.', 422);
+      set('employment_status', s, j.employment_status);
+    }
+    if (has(data, 'date_of_joining')) {
+      const d = parseJoinDate(data.date_of_joining);
+      if (!d.value) throw new HttpError(d.error || 'Date of joining is required.', 422);
+      set('date_of_joining', d.value, dateStr(j.date_of_joining));
+    }
+    let locationName = j.location_name;
+    if (has(data, 'location_id')) {
+      const locId = idOrNull(data.location_id);
+      if (!locId) throw new HttpError('Location is required.', 422);
+      if (locId !== j.location_id) {
+        const loc = await t.get('SELECT id, name FROM locations WHERE id = $1', [locId]);
+        if (!loc) throw new HttpError('Location not found.', 422);
+        if (allowedSites && !allowedSites.includes(stock.siteOf(loc.name))) {
+          throw new HttpError('You can only move a joiner to an office at your own location.', 403);
+        }
+        set('location_id', locId, j.location_id);
+        locationName = loc.name;
+      }
+    }
+    let email = null;
+    if (has(data, 'email')) {
+      const e = String(data.email || '').trim().toLowerCase();
+      const current = /@pending-email\.invalid$/i.test(j.user_email || '') ? '' : String(j.user_email || '').toLowerCase();
+      if (e && !EMAIL_RE.test(e)) throw new HttpError('Please enter a valid email address.', 422);
+      if (e && e !== current) {
+        const clash = await t.get('SELECT id FROM users WHERE LOWER(email) = $1 AND id <> $2', [e, j.user_id]);
+        if (clash) throw new HttpError(`Email ${e} already belongs to another user.`, 422);
+        email = e; changes.email = [current || null, e];
+      }
+    }
+    if (has(data, 'reviewer_notes')) set('reviewer_notes', String(data.reviewer_notes || '').trim().slice(0, 500) || null, j.reviewer_notes);
+
+    // Allocation. A new location moves the joinee to another site: a laptop from the old site no
+    // longer fits, so it is dropped and the agent recommends again unless the reviewer picked one.
+    const site = stock.siteOf(locationName);
+    const locationId = next.location_id || j.location_id;
+    let laptopId = j.draft_laptop_asset_id, headphoneId = j.draft_headphone_accessory_id, manual = false;
+    if (has(data, 'laptop_asset_id')) {
+      laptopId = idOrNull(data.laptop_asset_id);
+      manual = manual || laptopId !== j.draft_laptop_asset_id;
+    }
+    if (has(data, 'headphone_accessory_id')) {
+      headphoneId = idOrNull(data.headphone_accessory_id);
+      manual = manual || headphoneId !== j.draft_headphone_accessory_id;
+    }
+    if (next.location_id && !has(data, 'laptop_asset_id')) laptopId = null;
+    if (next.location_id && !has(data, 'headphone_accessory_id')) headphoneId = null;
+    if (laptopId && (laptopId !== j.draft_laptop_asset_id || next.location_id)) await assertLaptopFor(t, laptopId, id, site);
+    if (headphoneId && (headphoneId !== j.draft_headphone_accessory_id || next.location_id)) await assertHeadphoneFor(t, headphoneId, id, locationId);
+    if (laptopId !== j.draft_laptop_asset_id) changes.laptop_asset_id = [j.draft_laptop_asset_id, laptopId];
+    if (headphoneId !== j.draft_headphone_accessory_id) changes.headphone_accessory_id = [j.draft_headphone_accessory_id, headphoneId];
+
+    if (!Object.keys(changes).length) return { version: j.version, changed: false };
+
+    const detailKeys = ['name', 'designation', 'employment_status', 'date_of_joining', 'location_id', 'email'];
+    const detailsEdited = detailKeys.some(k => has(changes, k));
+    const source = manual ? 'manual' : (next.location_id && !laptopId ? 'agent' : j.draft_source);
+    const actorName = actor ? actor.name : 'a reviewer';
+    const vals = [], cols = [];
+    const col = (c, v) => { vals.push(v); cols.push(`${c} = $${vals.length}`); };
+    for (const k of ['name', 'designation', 'employment_status', 'location_id', 'reviewer_notes']) if (has(next, k)) col(k, next[k]);
+    if (has(next, 'date_of_joining')) col('date_of_joining', next.date_of_joining);
+    col('draft_laptop_asset_id', laptopId);
+    col('draft_headphone_accessory_id', headphoneId);
+    col('draft_source', source);
+    col('allocation_status', laptopId || headphoneId ? 'draft' : (j.allocation_status === 'approving' ? 'draft' : j.allocation_status));
+    if (has(changes, 'laptop_asset_id') || has(changes, 'headphone_accessory_id')) col('draft_note', `Adjusted by ${actorName}`.slice(0, 255));
+    if (detailsEdited) { col('details_edited_by', actor ? actor.id : null); cols.push('details_edited_at = CURRENT_TIMESTAMP'); }
+    cols.push('version = version + 1', 'updated_at = CURRENT_TIMESTAMP');
+    vals.push(id);
+    await t.run(`UPDATE new_joinees SET ${cols.join(', ')} WHERE id = $${vals.length}`, vals);
+    // Keep the joinee's directory account in step with the approved-to-be details.
+    if (has(next, 'name') || has(next, 'location_id') || email) {
+      await t.run(`UPDATE users SET name = COALESCE($1, name), location_id = COALESCE($2, location_id), email = COALESCE($3, email),
+                     updated_at = CURRENT_TIMESTAMP WHERE id = $4`, [next.name || null, next.location_id || null, email, j.user_id]);
+    }
+    await joineeHistory(t, id, j.version + 1, 'edited', changes, actor && actor.id);
+    await audit.log(actor ? actor.id : null, 'JOINEE_UPDATED',
+      `New joinee ${next.name || j.name} (${j.employee_id}) updated: ${Object.keys(changes).join(', ')}.`);
+    return { version: j.version + 1, changed: true, dateChanged: has(changes, 'date_of_joining') };
+  }).then(r => { if (r.dateChanged) joiningDatesChanged(); return r; });
+}
+
+// Date of joining can move at any stage (HR postpones a joiner, or the HR email had no date and
+// the upload date was used). Unlike other details it stays editable after approval: the approved
+// record takes the new date too, and the old one is kept in the joinee history. Every screen
+// (New Joinees, Location Workspace, review window, reminders, Asset Planning demand) reads it from
+// new_joinees.date_of_joining, so the change shows everywhere at once.
+// opts.version: the version the editor saw (optional); opts.allowedSites: a SPOC's sites.
+async function updateJoiningDate(id, value, actor, { version = null, allowedSites = null } = {}) {
+  id = intOr(id);
+  const d = parseJoinDate(value);
+  if (!d.value) throw new HttpError(d.error || 'Date of joining is required.', 422);
+  const out = await db.tx(async t => {
+    const j = await t.get(
+      `SELECT nj.*, nj.date_of_joining::text AS doj, l.name AS location_name FROM new_joinees nj
+         LEFT JOIN locations l ON l.id = nj.location_id WHERE nj.id = $1 FOR UPDATE OF nj`, [id]);
+    if (!j) throw new HttpError('New joinee not found.', 404);
+    if (allowedSites && !allowedSites.includes(stock.siteOf(j.location_name))) throw new HttpError('That joiner is not at your location.', 403);
+    if (j.allocation_status === 'approving' && !(await t.get(`SELECT 1 FROM new_joinees WHERE id = $1 AND ${STALE_APPROVAL}`, [id]))) {
+      throw await finalizedError(t, j);
+    }
+    if (version !== null && version !== undefined && version !== '' && Number(version) !== j.version) throw await staleError(t, j);
+    if (j.doj === d.value) return { version: j.version, changed: false, date_of_joining: d.value };
+    const allocated = j.allocation_status === 'allocated';
+    await t.run(
+      `UPDATE new_joinees SET date_of_joining = $1::date, details_edited_by = $2, details_edited_at = CURRENT_TIMESTAMP,
+              approved_snapshot = CASE WHEN approved_snapshot IS NULL THEN NULL ELSE jsonb_set(approved_snapshot, '{date_of_joining}', to_jsonb($1::text)) END,
+              version = version + 1, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $3`, [d.value, actor ? actor.id : null, id]);
+    await joineeHistory(t, id, j.version + 1, 'date_changed', { date_of_joining: [j.doj, d.value], after_approval: allocated }, actor && actor.id);
+    await audit.log(actor ? actor.id : null, 'JOINEE_DATE_CHANGED',
+      `Date of joining of ${j.name} (${j.employee_id}) changed from ${j.doj} to ${d.value}${allocated ? ' (after allocation)' : ''}.`);
+    return { version: j.version + 1, changed: true, date_of_joining: d.value, previous: j.doj };
+  });
+  if (out.changed) joiningDatesChanged();
+  return out;
+}
+
+// Asset Planning's laptop inventory caches joiner demand for a few minutes; drop it after a
+// date change so the next view plans with the new date. (Required lazily: it requires this file.)
+function joiningDatesChanged() {
+  try { require('./laptopInventoryService').invalidate(); } catch (e) { /* planning not loaded */ }
+}
+
+// Engineer edits from the New Joinees page (laptop / headphones). Same rules as saveReview.
+async function updateDraft(id, data, actor, opts = {}) {
+  const input = {};
+  if (has(data, 'laptop_asset_id')) input.laptop_asset_id = data.laptop_asset_id;
+  if (has(data, 'headphone_accessory_id')) input.headphone_accessory_id = data.headphone_accessory_id;
+  return saveReview(id, input, actor, { version: has(data, 'version') ? data.version : opts.version, allowedSites: opts.allowedSites });
+}
+
+async function approvedSnapshot(id, actor) {
+  const s = await db.get(
+    `SELECT nj.employee_id, nj.name, nj.designation, nj.employment_status, nj.date_of_joining::text AS date_of_joining,
+            nj.reviewer_notes, l.name AS location, u.email,
+            la.id AS laptop_id, la.asset_tag AS laptop_tag, la.model_number AS laptop_model, la.serial_number AS laptop_serial,
+            hp.id AS headphone_id, hp.name AS headphone_name
+       FROM new_joinees nj LEFT JOIN locations l ON l.id = nj.location_id LEFT JOIN users u ON u.id = nj.user_id
+       LEFT JOIN assets la ON la.id = nj.draft_laptop_asset_id LEFT JOIN accessories hp ON hp.id = nj.draft_headphone_accessory_id
+      WHERE nj.id = $1`, [id]);
+  if (s && /@pending-email\.invalid$/i.test(s.email || '')) s.email = null;
+  return { ...s, approved_by: actor ? { id: actor.id, name: actor.name } : null, approved_at: new Date().toISOString() };
+}
+
+// Approval: (optional) save the reviewer's last edits, then claim the joinee at that exact
+// version so only one approval can run, then allocate through the standard writers so the
+// Assets / Accessories tabs, the ledger and the audit stay in sync. Only now is the record final.
+async function approveAllocation(id, actor, { version = null, edits = null, allowedSites = null } = {}) {
+  id = intOr(id);
+  if (edits && Object.keys(edits).length) {
+    version = (await saveReview(id, edits, actor, { version, allowedSites })).version;
+  }
+  const params = [id];
+  if (version !== null && version !== undefined && version !== '') params.push(Number(version));
+  const joinee = await db.get(
+    `UPDATE new_joinees SET allocation_status = 'approving', updated_at = CURRENT_TIMESTAMP
+      WHERE id = $1 AND (allocation_status IN ('pending', 'draft') OR (${STALE_APPROVAL}))${params.length > 1 ? ' AND version = $2' : ''}
+      RETURNING *`, params);
+  if (!joinee) {
+    const j = await db.get('SELECT * FROM new_joinees WHERE id = $1', [id]);
+    if (!j) throw new HttpError('New joinee not found.', 404);
+    if (j.allocation_status === 'allocated' || j.allocation_status === 'approving') throw await finalizedError(db, j);
+    throw await staleError(db, j);
   }
   const note = `New joinee onboarding — ${joinee.designation} (${joinee.employee_id})`;
-
-  await assetService.checkoutAsset(joinee.draft_laptop_asset_id,
-    { user_id: joinee.user_id, checkout_notes: note }, actor);
-  if (joinee.draft_headphone_accessory_id) {
-    try {
-      await inventoryWorkflow.assign('accessories', joinee.draft_headphone_accessory_id,
-        { user_id: joinee.user_id, quantity: 1, notes: note }, actor ? actor.id : null);
-    } catch (err) {
-      // Roll the laptop back so a headphone stock failure doesn't half-allocate.
-      await assetService.checkinAsset(joinee.draft_laptop_asset_id,
-        { checkin_notes: 'Rollback: headphone allocation failed' }, actor).catch(() => {});
-      throw err;
+  try {
+    // A laptop is required. Headphones are allocated when drafted; when none is available at the
+    // location the laptop can still go out (headphones follow later).
+    if (!joinee.draft_laptop_asset_id) throw new HttpError('Pick a laptop before approving.', 422);
+    const laptop = await db.get('SELECT assigned_to FROM assets WHERE id = $1', [joinee.draft_laptop_asset_id]);
+    // A retried approval after a crash may find the laptop already checked out to this joinee.
+    if (!laptop || laptop.assigned_to !== joinee.user_id) {
+      await assetService.checkoutAsset(joinee.draft_laptop_asset_id, { user_id: joinee.user_id, checkout_notes: note, for_new_joinee: joinee.id }, actor);
     }
+    if (joinee.draft_headphone_accessory_id) {
+      try {
+        await inventoryWorkflow.assign('accessories', joinee.draft_headphone_accessory_id,
+          { user_id: joinee.user_id, quantity: 1, notes: note }, actor ? actor.id : null);
+      } catch (err) {
+        // Roll the laptop back so a headphone stock failure doesn't half-allocate.
+        await assetService.checkinAsset(joinee.draft_laptop_asset_id,
+          { checkin_notes: 'Rollback: headphone allocation failed' }, actor).catch(() => {});
+        throw err;
+      }
+    }
+  } catch (err) {
+    await db.run(`UPDATE new_joinees SET allocation_status = 'draft', updated_at = CURRENT_TIMESTAMP
+                   WHERE id = $1 AND allocation_status = 'approving'`, [id]);
+    await joineeHistory(db, id, joinee.version, 'approval_failed', { error: err.message }, actor && actor.id).catch(() => {});
+    throw err;
   }
 
+  const snapshot = await approvedSnapshot(id, actor);
   await db.run(
     `UPDATE new_joinees
-        SET allocation_status = 'allocated', allocated_at = CURRENT_TIMESTAMP,
-            allocated_by = $1, updated_at = CURRENT_TIMESTAMP
-      WHERE id = $2`, [actor ? actor.id : null, id]);
+        SET allocation_status = 'allocated', allocated_at = CURRENT_TIMESTAMP, allocated_by = $1,
+            approved_snapshot = $2, version = version + 1, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $3 AND allocation_status = 'approving'`, [actor ? actor.id : null, JSON.stringify(snapshot), id]);
   // Onboarding complete: activate the directory account.
-  await db.run(`UPDATE users SET status = 'active' WHERE id = $1 AND status = 'pending'`,
-    [joinee.user_id]);
+  await db.run(`UPDATE users SET status = 'active' WHERE id = $1 AND status = 'pending'`, [joinee.user_id]);
+  await joineeHistory(db, id, joinee.version + 1, 'approved', snapshot, actor && actor.id);
+  await lifecycle.record({
+    asset_id: joinee.draft_laptop_asset_id, event_type: 'onboarding_allocation',
+    title: `Allocated to new joiner ${snapshot.name} (${snapshot.employee_id})`,
+    detail: [snapshot.designation, snapshot.location, snapshot.date_of_joining && `joins ${snapshot.date_of_joining}`,
+      actor && `approved by ${actor.name}`, snapshot.reviewer_notes].filter(Boolean).join(' · '),
+    holder_user_id: joinee.user_id, actor
+  }).catch(() => {});
   await audit.log(actor ? actor.id : null, 'JOINEE_ALLOCATED',
     `Onboarding assets allocated to ${joinee.name} (${joinee.employee_id})${joinee.draft_headphone_accessory_id ? '' : ' — laptop only, headphones pending'}.`);
   // Allocation is committed; the email can't undo it (failures are logged for resend).
   const email = await sendAllocationEmail(id, actor);
-  return { allocated: true, headphones: !!joinee.draft_headphone_accessory_id, email };
+  return { allocated: true, headphones: !!joinee.draft_headphone_accessory_id, email, version: joinee.version + 1 };
+}
+
+async function joineeHistoryList(id) {
+  return db.query(
+    `SELECT h.id, h.version, h.action, h.changes, h.created_at, u.name AS actor_name
+       FROM new_joinee_history h LEFT JOIN users u ON u.id = h.actor_id WHERE h.joinee_id = $1 ORDER BY h.id`, [id]);
 }
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -524,11 +767,15 @@ async function saveImportedJoinee(row, placeholderHash) {
     const existing = await t.get('SELECT * FROM new_joinees WHERE LOWER(employee_id) = LOWER($1)', [row.empId]);
     if (existing) {
       if (existing.allocation_status === 'allocated') return { skip: 'Already allocated; not changed' };
+      if (existing.allocation_status === 'approving') return { skip: 'Being approved right now; not changed' };
       const user = await t.get('SELECT LOWER(email) AS email FROM users WHERE id = $1', [existing.user_id]);
       const ruleChanged = existing.designation !== row.designation || existing.location_id !== row.locationId;
       const changed = ruleChanged || existing.name !== row.name || existing.employment_status !== row.status ||
         (row.doj && dateStr(existing.date_of_joining) !== row.doj) || (row.email && row.email !== user.email);
       if (!changed) return { kind: 'unchanged' };
+      // A Location SPOC / engineer corrected these details in the tool: the file's (older) values
+      // must not overwrite them.
+      if (existing.details_edited_at) return { skip: 'Details were edited in the tool by a reviewer; the file\'s values were not applied' };
       if (row.email && row.email !== user.email) {
         const clash = await t.get('SELECT id FROM users WHERE LOWER(email) = $1 AND id <> $2', [row.email, existing.user_id]);
         if (clash) return { skip: `Email ${row.email} already belongs to another user` };
@@ -537,9 +784,9 @@ async function saveImportedJoinee(row, placeholderHash) {
       // A new designation or location needs a fresh recommendation.
       await t.run(
         `UPDATE new_joinees SET name = $1, designation = $2, location_id = $3, employment_status = $4,
-                date_of_joining = COALESCE($5::date, date_of_joining), updated_at = CURRENT_TIMESTAMP
+                date_of_joining = COALESCE($5::date, date_of_joining), updated_at = CURRENT_TIMESTAMP, version = version + 1
                 ${ruleChanged ? `, allocation_status = 'pending', draft_laptop_asset_id = NULL,
-                draft_headphone_accessory_id = NULL, draft_note = NULL` : ''}
+                draft_headphone_accessory_id = NULL, draft_note = NULL, draft_source = 'agent'` : ''}
           WHERE id = $6`, [row.name, row.designation, row.locationId, row.status, row.doj, existing.id]);
       await t.run('UPDATE users SET name = $1, location_id = $2 WHERE id = $3', [row.name, row.locationId, existing.user_id]);
       return { kind: 'updated' };
@@ -684,6 +931,72 @@ async function importJoinees(buffer, filename, actor) {
   return result;
 }
 
+// Joinees a person entered or verified outside the Excel import (the HR Email Upload, later a
+// direct Outlook intake). Same rules and writer as importJoinees, then the same recommendation
+// agent, so they continue through the existing review → Allocate workflow.
+// rows: [{ employee_id, name, email, designation, location_id, employment_status, date_of_joining }].
+// Returns { errors: [{ index, field, message }] } without saving anything when a row is invalid,
+// otherwise { results: [{ index, employee_id, name, outcome, reason, joinee_id }], recommended, ... }.
+async function addJoinees(rows, actor, { source = 'manual', intakeId = null, subject = null } = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) throw new HttpError('Select at least one joinee to save.', 422);
+  const locations = new Map((await db.query('SELECT id, name FROM locations WHERE deleted_at IS NULL')).map(l => [l.id, l]));
+  const errors = [], valid = [], seen = new Set();
+  list.forEach((r, index) => {
+    const err = (field, message) => errors.push({ index, field, message });
+    const empId = String(r.employee_id || '').trim();
+    const name = String(r.name || '').replace(/\s+/g, ' ').trim();
+    const desig = canonicalDesignation(r.designation);
+    const loc = locations.get(intOr(r.location_id, 0));
+    const status = employmentStatus(r.employment_status);
+    const doj = parseJoinDate(r.date_of_joining);
+    const email = String(r.email || '').trim().toLowerCase();
+    if (!empId) err('employee_id', 'Employee ID is required.');
+    else if (empId.length > 50) err('employee_id', 'Employee ID is too long.');
+    else if (seen.has(empId.toLowerCase())) err('employee_id', 'The same Employee ID is used twice.');
+    seen.add(empId.toLowerCase());
+    if (!name) err('name', 'Employee name is required.');
+    if (!desig.value) err('designation', 'Designation is required.');
+    if (!loc) err('location_id', 'Choose the employment location.');
+    if (!status) err('employment_status', 'Employment type must be Employee or Contractor.');
+    if (!doj.value) err('date_of_joining', doj.error || 'Date of joining is required.');
+    if (email && !EMAIL_RE.test(email)) err('email', 'Enter a valid email address.');
+    valid.push({ index, empId, name, email, designation: desig.value, known: desig.known, loc, status, doj: doj.value });
+  });
+  if (errors.length) return { errors };
+
+  const placeholderHash = await bcrypt.hash(crypto.randomBytes(24).toString('hex'), 10);
+  const usableBySite = await usableLaptopsBySite();
+  const out = { results: [], recommended: 0, noStock: new Set(), defaultedDesignation: 0 };
+  for (const v of valid) {
+    const res = { index: v.index, employee_id: v.empId, name: v.name, outcome: null, reason: null, joinee_id: null };
+    try {
+      const r = await saveImportedJoinee({
+        empId: v.empId, name: v.name, email: v.email, designation: v.designation, locationId: v.loc.id, status: v.status, doj: v.doj
+      }, placeholderHash);
+      if (r.skip) { res.outcome = 'skipped'; res.reason = r.skip; } else res.outcome = r.kind;
+    } catch (err) { res.outcome = 'skipped'; res.reason = err.message; }
+    if (res.outcome !== 'skipped') {
+      const j = await db.get('SELECT id, version FROM new_joinees WHERE LOWER(employee_id) = LOWER($1)', [v.empId]);
+      res.joinee_id = j ? j.id : null;
+      if (j && res.outcome !== 'unchanged') {
+        await joineeHistory(db, j.id, j.version, source, { outcome: res.outcome, intake_id: intakeId, subject }, actor && actor.id).catch(() => {});
+        if (!v.known) out.defaultedDesignation += 1;
+        if (!usableBySite.get(stock.siteOf(v.loc.name))) out.noStock.add(v.loc.name);
+      }
+    }
+    out.results.push(res);
+  }
+  const changed = out.results.filter(r => r.outcome === 'created' || r.outcome === 'updated').length;
+  out.recommended = changed ? await ensureDrafts() : 0;
+  out.noStock = [...out.noStock];
+  const count = k => out.results.filter(r => r.outcome === k).length;
+  await audit.log(actor ? actor.id : null, 'JOINEES_ADDED',
+    `New joinees from ${source === 'hr_email' ? `HR email${subject ? ` "${String(subject).slice(0, 120)}"` : ''}` : source}: ` +
+    `${count('created')} created, ${count('updated')} updated, ${count('skipped')} skipped.`);
+  return out;
+}
+
 // Template workbook: the import headers + a "Valid values" sheet listing designations
 // (with the laptop each gets) and locations with current laptop/headset stock.
 async function importTemplate() {
@@ -742,6 +1055,7 @@ async function removeJoinee(id, actor) {
     if (j.allocation_status === 'allocated') {
       throw new HttpError(`${j.name} is already allocated. Check the laptop in from Hardware first; allocated joinees can't be removed.`, 422);
     }
+    if (j.allocation_status === 'approving') throw new HttpError(`${j.name}'s allocation is being approved right now.`, 409);
     await t.run('DELETE FROM new_joinees WHERE id = $1', [id]);
     const holds = await t.get(
       `SELECT EXISTS (SELECT 1 FROM assignments WHERE user_id = $1)
@@ -761,9 +1075,10 @@ async function removeJoinee(id, actor) {
 }
 
 module.exports = {
-  removeJoinee,
+  removeJoinee, addJoinees, employmentStatus, updateJoiningDate, parseJoinDate,
   importJoinees, importTemplate, IMPORT_COLUMNS, SPOC_COLUMNS, sendAllocationEmail, previewAllocationEmail,
   needsRecommendations,
-  ensureDrafts, listJoinees, allocationOptions, updateDraft, approveAllocation,
-  ALLOCATION_RULES
+  ensureDrafts, listJoinees, allocationOptions, updateDraft, approveAllocation, saveReview, joineeHistoryList,
+  ALLOCATION_RULES, PREMIUM_PATTERN, ruleFor, canonicalDesignation, DESIGNATION_ALIASES,
+  laptopPool // the laptops a joinee may get (AI recommendations rank the same pool)
 };

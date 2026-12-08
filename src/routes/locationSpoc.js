@@ -80,7 +80,7 @@ router.post('/location-workspace/checkin', authRequired, csrfProtect, async (req
     await spoc.assertSite(user, site);
     const assetId = intOr(req.body.asset_id, 0);
     await spoc.assertOutAtSite(site, assetId);
-    const condition = ['good', 'repair', 'damaged'].includes(req.body.condition) ? req.body.condition : 'good';
+    const condition = ['good', 'needs_preparation', 'repair', 'damaged'].includes(req.body.condition) ? req.body.condition : 'good';
     await assetService.checkinAsset(assetId, { checkin_condition: condition, checkin_notes: `Checked in at ${site} (Location Workspace)${req.body.notes ? ': ' + String(req.body.notes).slice(0, 500) : ''}` }, user);
     req.flash('success', 'Device checked in.');
   } catch (err) {
@@ -103,7 +103,7 @@ router.post('/location-workspace/joinees/:id/laptop', authRequired, csrfProtect,
   try {
     const user = await currentUser(req);
     const j = await joineeAtSite(user, site, intOr(req.params.id, 0));
-    await newJoineeService.updateDraft(j.id, { laptop_asset_id: req.body.laptop_asset_id, headphone_accessory_id: j.draft_headphone_accessory_id || '' }, user);
+    await newJoineeService.updateDraft(j.id, { laptop_asset_id: req.body.laptop_asset_id, version: req.body.version }, user, { allowedSites: [site] });
     req.flash('success', `Laptop changed for ${j.name}.`);
   } catch (err) {
     if (!err.status) return next(err);
@@ -117,7 +117,7 @@ router.post('/location-workspace/joinees/:id/approve', authRequired, csrfProtect
   try {
     const user = await currentUser(req);
     const j = await joineeAtSite(user, site, intOr(req.params.id, 0));
-    const r = await newJoineeService.approveAllocation(j.id, user);
+    const r = await newJoineeService.approveAllocation(j.id, user, { version: req.body.version, allowedSites: [site] });
     req.flash('success', `Allocated to ${j.name}.` + (r.email && r.email.status === 'sent' ? ' Email sent.' : ` Email not sent (${(r.email && r.email.error) || 'email not set up'}).`));
   } catch (err) {
     if (!err.status) return next(err);
@@ -175,7 +175,9 @@ router.post('/location-spocs/:id/edit', authRequired, csrfProtect, perm('personn
   try {
     try {
       const r = await spoc.editSpoc(req.params.id, req.body, await currentUser(req));
-      req.flash('success', `Saved ${r.name} (${r.site}).`);
+      // Email added to a contact created a new account: show its temporary password once.
+      if (r.password) return spocsPage(res, { name: r.name, email: r.email, sites: [r.site], password: r.password });
+      req.flash('success', `Saved ${r.name} (${r.site})${r.changes && r.changes.length ? ': ' + r.changes.join(', ') : ''}.`);
     } catch (err) {
       if (!err.status) throw err;
       req.flash('error', err.message);

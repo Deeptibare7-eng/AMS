@@ -28,6 +28,7 @@ require('./services/stockSiteService').ensureStockSiteColumn(require('./core/db'
   }
   // In-house AI: registers listeners and jobs only; each capability stays off until switched on (Settings > AI).
   require('./ai').start();
+  require('./ai/automation').start();
   if (config.heartbeat.enabled) {
     const { HeartbeatAgent } = require('./services/heartbeat/heartbeatAgent');
     new HeartbeatAgent().start();

@@ -1,0 +1,218 @@
+<%# AI Phase 3: "Report Fault / Receive for Repair" for one asset (routes/repairJobs). f = jobs.formFor:
+    { asset, open, holder, checks, canAct, ai }. The AI only suggests the fault category; the checks
+    (warranty, repeat failures, repair or replace) are fixed rules. Nothing is saved until Save. %>
+<%
+  const a = f.asset;
+  const card = 'bg-hams-card border border-white/5 rounded-3xl p-6';
+  const field = 'w-full px-3 py-2 rounded-xl bg-hams-bg border border-white/10 text-sm outline-none focus:border-blue-500';
+  const label = 'block text-xs text-slate-500 mb-1';
+  const cfg = {
+    suggestUrl: hams_url('/repairs/api/suggest-category'), checksUrl: hams_url('/repairs/api/job-checks/' + a.id),
+    csrf: csrf_token, tag: a.asset_tag, model: a.model_number || a.name || '', checks: f.checks, ai: f.ai, holder: f.holder
+  };
+%>
+<div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+  <div class="min-w-0">
+    <a href="<%= hams_url('/repairs/assets/' + a.id) %>" class="text-xs text-slate-500 hover:text-slate-300 inline-flex items-center gap-1"><i data-lucide="arrow-left" class="w-3.5 h-3.5"></i><%= a.asset_tag %> in Faulty &amp; Repairs</a>
+    <h1 class="font-heading text-2xl md:text-3xl font-bold text-white mt-2 flex items-center gap-3"><i data-lucide="alert-triangle" class="w-7 h-7 text-orange-400"></i>Report Fault / Receive for Repair</h1>
+    <p class="text-sm text-slate-400 mt-1"><%= [a.asset_tag, a.model_number || a.name, a.serial_number && 'Serial ' + a.serial_number, a.site || a.location_name].filter(Boolean).join(' · ') %></p>
+  </div>
+  <a href="<%= hams_url('/repairs/jobs') %>" class="px-4 py-2 rounded-xl text-sm font-medium bg-white/5 hover:bg-white/10 text-slate-200 inline-flex items-center gap-2"><i data-lucide="list-checks" class="w-4 h-4"></i>Repair jobs</a>
+</div>
+
+<% if (!f.canAct) { %>
+<div class="<%= card %> mb-6 text-sm text-slate-400">Only the Asset Management Team or the location SPOC for <%= a.site || 'this site' %> can receive this asset for repair. The checks below are for information.</div>
+<% } else if (a.condition === 'scrapped') { %>
+<div class="<%= card %> mb-6 text-sm text-slate-400"><%= a.asset_tag %> is scrapped: it can't be repaired.</div>
+<% } %>
+
+<div x-data="jobForm(<%= JSON.stringify(cfg) %>)" class="grid xl:grid-cols-3 gap-6">
+  <div class="xl:col-span-2 min-w-0">
+    <% if (f.canAct && a.condition !== 'scrapped') { %>
+    <form method="POST" action="<%= hams_url('/repairs/jobs/new/' + a.id) %>" class="space-y-6"
+          @submit="if (!confirm(confirmText())) $event.preventDefault()"><%- csrf_field %>
+      <input type="hidden" name="ai_category" :value="suggestion ? suggestion.category : ''">
+      <input type="hidden" name="ai_source" :value="suggestion ? suggestion.source : ''">
+      <input type="hidden" name="ai_confidence" :value="suggestion ? suggestion.confidence : ''">
+
+      <div class="<%= card %> space-y-4">
+        <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="clipboard-list" class="w-4 h-4 text-orange-300"></i>The fault</h2>
+        <% if (f.holder) { %>
+        <p class="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">Checked out to <b><%= f.holder.name || 'someone' %></b>. Saving checks it in first (condition "Needs repair"); when the job ends with Returned to User it is checked out to them again.</p>
+        <% } else if (['faulty', 'repaired'].includes(a.condition)) { %>
+        <p class="text-xs text-slate-400">Now <%= a.condition === 'faulty' ? 'Faulty' : 'Repaired' %>: saving moves it to Under Repair (In Repair in Stock Inventory) until the job is closed.</p>
+        <% } else { %>
+        <p class="text-xs text-slate-400">Saving marks it Under Repair (In Repair in Stock Inventory) until the job is closed. It won't be offered to new joinees meanwhile.</p>
+        <% } %>
+
+        <div>
+          <label class="<%= label %>" for="rj-remarks">Remarks: what is wrong?</label>
+          <textarea id="rj-remarks" name="remarks" rows="3" maxlength="2000" x-model="remarks" class="<%= field %>" placeholder="e.g. Screen flickers and shows lines after the laptop was dropped"></textarea>
+          <div class="flex flex-wrap items-center gap-3 mt-2">
+            <button type="button" @click="suggest()" :disabled="suggesting || remarks.trim().length < 3"
+                    class="px-3 py-1.5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white inline-flex items-center gap-1.5">
+              <i data-lucide="sparkles" class="w-3.5 h-3.5"></i><span x-text="suggesting ? 'Suggesting…' : (cfg.ai.ready ? 'Suggest category (AI)' : 'Suggest category')"></span></button>
+            <span x-show="!cfg.ai.ready" class="text-[11px] text-slate-500" x-text="'AI is off (' + (cfg.ai.reason || 'not set up').replace(/[.\s]+$/, '') + '): the suggestion comes from keywords.'"></span>
+          </div>
+          <div x-show="suggestErr" x-cloak class="mt-2 text-xs text-rose-300" x-text="suggestErr"></div>
+          <div x-show="suggestion" x-cloak class="mt-2 rounded-xl border border-violet-500/20 bg-violet-500/5 px-3 py-2 text-xs">
+            <span class="text-violet-200">Suggested: <b x-text="suggestion && suggestion.label"></b></span>
+            <span class="text-slate-400" x-text="suggestion ? ' · ' + (suggestion.source === 'ai' ? 'AI' : 'keywords') + ', ' + Math.round(suggestion.confidence * 100) + '% sure' : ''"></span>
+            <div class="text-slate-400" x-text="suggestion && suggestion.reason"></div>
+            <div x-show="suggestion && suggestion.ai_error" class="text-amber-300" x-text="suggestion && suggestion.ai_error ? 'AI not available: ' + suggestion.ai_error.replace(/[.\s]+$/, '') + '. This one is from keywords.' : ''"></div>
+            <div class="text-slate-500 mt-0.5">Filled in below: change it if it's wrong. It is only saved when you save the form.</div>
+          </div>
+        </div>
+
+        <div class="grid md:grid-cols-2 gap-4">
+          <div>
+            <label class="<%= label %>" for="rj-cat">Fault category</label>
+            <select id="rj-cat" name="fault_category" required x-model="category" @change="refreshChecks()" class="<%= field %>">
+              <option value="">Choose…</option>
+              <% for (const [k, v] of Object.entries(CATEGORIES)) { %><option value="<%= k %>"><%= v %></option><% } %>
+            </select>
+          </div>
+          <div x-show="category === 'other'" x-cloak>
+            <label class="<%= label %>" for="rj-other">Describe the fault (Other)</label>
+            <input id="rj-other" type="text" name="fault_other" maxlength="150" :required="category === 'other'" :disabled="category !== 'other'" class="<%= field %>" placeholder="e.g. Fingerprint reader not working">
+          </div>
+          <div>
+            <label class="<%= label %>" for="rj-pri">Priority</label>
+            <select id="rj-pri" name="priority" class="<%= field %>">
+              <% for (const [k, v] of Object.entries(PRIORITIES)) { %><option value="<%= k %>" <%= k === 'normal' ? 'selected' : '' %>><%= v %></option><% } %>
+            </select>
+          </div>
+          <div>
+            <label class="<%= label %>" for="rj-recv">Received date</label>
+            <input id="rj-recv" type="date" name="received_date" value="<%= today %>" max="<%= today %>" required class="<%= field %>">
+          </div>
+          <div class="md:col-span-2">
+            <span class="<%= label %>">Received from (employee)</span>
+            <% if (f.holder) { %>
+            <div class="flex flex-wrap gap-4 text-sm text-slate-300 mb-2">
+              <label class="inline-flex items-center gap-2"><input type="radio" x-model="fromWho" value="holder" class="accent-blue-500"><%= f.holder.name || 'The employee it is checked out to' %></label>
+              <label class="inline-flex items-center gap-2"><input type="radio" x-model="fromWho" value="other" class="accent-blue-500">Someone else</label>
+            </div>
+            <template x-if="fromWho === 'holder'"><input type="hidden" name="received_from" value="<%= f.holder.id %>"></template>
+            <template x-if="fromWho === 'other'"><div><%- await include('../components/picker', { name: 'received_from', source: 'users', required: false, placeholder: 'Type a name, email or CTID…' }) %></div></template>
+            <% } else { %>
+            <%- await include('../components/picker', { name: 'received_from', source: 'users', required: false, placeholder: 'Type a name, email or CTID… (leave empty if it came from stock)' }) %>
+            <% } %>
+          </div>
+        </div>
+      </div>
+
+      <div class="<%= card %> space-y-4">
+        <div>
+          <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="wrench" class="w-4 h-4 text-blue-400"></i>Repair details</h2>
+          <p class="text-xs text-slate-500 mt-0.5">Fill in what you know now; the rest can be added on the job as it moves on.</p>
+        </div>
+        <div class="grid md:grid-cols-2 gap-4">
+          <div>
+            <label class="<%= label %>" for="rj-type">Repair type</label>
+            <select id="rj-type" name="repair_type" x-model="type" class="<%= field %>">
+              <option value="">Decide later</option>
+              <% for (const [k, v] of Object.entries(TYPES)) { %><option value="<%= k %>"><%= v %></option><% } %>
+            </select>
+            <p x-show="checks && checks.warranty.active && type !== 'warranty_claim'" x-cloak class="text-[11px] text-amber-300 mt-1">Still under warranty: choose Warranty claim.</p>
+          </div>
+          <div>
+            <label class="<%= label %>" for="rj-vendor">Vendor</label>
+            <input id="rj-vendor" type="text" name="vendor" maxlength="150" class="<%= field %>" placeholder="e.g. Dell service centre">
+          </div>
+          <div>
+            <label class="<%= label %>" for="rj-cost">Repair cost (₹, estimate or quote)</label>
+            <input id="rj-cost" type="number" name="repair_cost" min="0" step="0.01" x-model="cost" @input.debounce.500ms="refreshChecks()" class="<%= field %>" placeholder="Leave empty if not known">
+          </div>
+          <div>
+            <label class="<%= label %>" for="rj-sent">Sent date</label>
+            <input id="rj-sent" type="date" name="sent_date" max="<%= today %>" class="<%= field %>">
+          </div>
+          <div>
+            <label class="<%= label %>" for="rj-exp">Expected return date</label>
+            <input id="rj-exp" type="date" name="expected_return_date" class="<%= field %>">
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-3">
+        <button type="submit" class="px-5 py-2.5 rounded-xl text-sm font-semibold bg-orange-600 hover:bg-orange-500 text-white inline-flex items-center gap-2"><i data-lucide="save" class="w-4 h-4"></i>Save and open the repair job</button>
+        <a href="<%= hams_url('/repairs/assets/' + a.id) %>" class="px-4 py-2.5 rounded-xl text-sm text-slate-400 hover:text-slate-200">Cancel</a>
+      </div>
+    </form>
+    <% } %>
+  </div>
+
+  <div class="space-y-6 min-w-0">
+    <div class="<%= card %>">
+      <div class="flex items-center justify-between gap-2 mb-3">
+        <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="shield-check" class="w-4 h-4 text-violet-300"></i>Checks</h2>
+        <span x-show="checking" x-cloak class="text-[11px] text-slate-500">Updating…</span>
+      </div>
+      <p class="text-[11px] text-slate-500 mb-3">Fixed rules from the warranty, the repair history, the age and the price. They update as you pick the category and cost.</p>
+      <div x-show="checkErr" x-cloak class="text-xs text-rose-300 mb-3" x-text="checkErr"></div>
+      <template x-if="checks">
+        <div class="space-y-3">
+          <div :class="checks.warranty.active ? 'border-amber-500/30 bg-amber-500/10 text-amber-200' : 'border-white/5 text-slate-400'" class="rounded-xl border px-3 py-2 text-xs flex gap-2">
+            <i data-lucide="badge-check" class="w-4 h-4 shrink-0"></i><span x-text="checks.warranty.text"></span>
+          </div>
+          <template x-for="r in checks.repeats" :key="r.kind">
+            <div class="rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 flex gap-2"><i data-lucide="repeat" class="w-4 h-4 shrink-0"></i><span x-text="r.text"></span></div>
+          </template>
+          <div x-show="!checks.repeats.length" class="text-xs text-slate-500">No repeat failures found for this asset or its model.</div>
+          <div class="rounded-xl border px-3 py-3" :class="{ 'border-amber-500/30 bg-amber-500/5': checks.recommendation.action === 'warranty_claim', 'border-rose-500/30 bg-rose-500/5': checks.recommendation.action === 'replace', 'border-emerald-500/30 bg-emerald-500/5': checks.recommendation.action === 'repair' }">
+            <div class="text-xs text-slate-500">Repair or replace</div>
+            <div class="font-heading font-semibold text-white" x-text="checks.recommendation.label"></div>
+            <ul class="mt-1.5 space-y-1 text-xs text-slate-300 list-disc pl-4"><template x-for="t in checks.recommendation.reasons"><li x-text="t"></li></template></ul>
+            <div class="text-[11px] text-slate-500 mt-2" x-show="!category">Pick the fault category for a closer estimate.</div>
+            <div class="text-[11px] text-slate-500 mt-2" x-show="category && checks.recommendation.estimate_is_typical">The cost is a typical one for this fault: enter the quote for an exact answer.</div>
+          </div>
+        </div>
+      </template>
+    </div>
+  </div>
+</div>
+
+<script>
+function jobForm(cfg) {
+  return {
+    cfg, remarks: '', category: '', cost: '', type: '', fromWho: 'holder',
+    suggestion: null, suggesting: false, suggestErr: '',
+    checks: cfg.checks, checking: false, checkErr: '', seq: 0,
+    async suggest() {
+      this.suggesting = true; this.suggestErr = '';
+      try {
+        const r = await fetch(cfg.suggestUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ _csrf: cfg.csrf, remarks: this.remarks, model: cfg.model }) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || 'Could not suggest a category.');
+        this.suggestion = j;
+        this.category = j.category;
+        this.refreshChecks();
+      } catch (e) { this.suggestErr = e.message || 'Could not suggest a category.'; }
+      this.suggesting = false;
+      this.$nextTick(() => window.lucide && lucide.createIcons());
+    },
+    async refreshChecks() {
+      const mine = ++this.seq;
+      this.checking = true; this.checkErr = '';
+      try {
+        const p = new URLSearchParams();
+        if (this.category) p.set('category', this.category);
+        if (this.cost !== '' && this.cost != null) p.set('cost', this.cost);
+        const r = await fetch(cfg.checksUrl + (p.toString() ? '?' + p : ''), { headers: { Accept: 'application/json' } });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(j.error || 'Could not update the checks.');
+        if (mine === this.seq) this.checks = j;
+      } catch (e) { if (mine === this.seq) this.checkErr = e.message || 'Could not update the checks.'; }
+      if (mine === this.seq) this.checking = false;
+      this.$nextTick(() => window.lucide && lucide.createIcons());
+    },
+    confirmText() {
+      const c = this.checks && this.checks.recommendation;
+      return 'Open a repair job for ' + cfg.tag + '?' + (cfg.holder ? ' It is checked in from ' + (cfg.holder.name || 'its user') + ' first.' : '')
+        + ' It shows as Under Repair until the job is closed.' + (c ? ' Advice: ' + c.label + '.' : '');
+    }
+  };
+}
+</script>

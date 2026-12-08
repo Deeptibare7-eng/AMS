@@ -1,0 +1,35 @@
+<%# Faulty & Repairs card on the asset page: condition, AI health, repair count, last repair, fault chance. %>
+<%
+  const rh = repair.health;
+  const rTone = { good: 'bg-emerald-500/10 text-emerald-400', watch: 'bg-amber-500/10 text-amber-400', poor: 'bg-rose-500/10 text-rose-400' }[rh.band];
+  const rCan = await canNav('repairs.view', 'repairs');
+%>
+<div class="bg-hams-card border border-white/5 rounded-3xl p-6">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="wrench" class="w-4 h-4 text-blue-400"></i>Condition &amp; repairs</h2>
+    <% if (rCan) { %><a href="<%= hams_url('/repairs/assets/' + asset.id) %>" class="text-xs text-blue-400 hover:text-blue-300">Faulty &amp; Repairs →</a><% } %>
+  </div>
+  <div class="flex flex-wrap items-center gap-4">
+    <div class="w-16 h-16 rounded-2xl flex flex-col items-center justify-center <%= rTone %>" title="AI health score">
+      <span class="text-xl font-bold font-heading"><%= rh.score %></span><span class="text-[10px]">/ 100</span>
+    </div>
+    <div class="min-w-0">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="px-2.5 py-1 rounded-lg bg-<%= repair.color %>-500/10 text-<%= repair.color %>-400 text-xs font-semibold"><%= repair.label %></span>
+        <span class="text-sm text-white">Health: <%= rh.label %></span>
+      </div>
+      <div class="text-xs text-slate-500 mt-1"><%= rh.reasons.map(r => r.text).join(' · ') %></div>
+    </div>
+  </div>
+  <dl class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm mt-5">
+    <div><dt class="text-xs text-slate-500 mb-0.5">Repairs</dt><dd class="text-white font-medium"><%= repair.repairs || 0 %></dd></div>
+    <div><dt class="text-xs text-slate-500 mb-0.5">Last repair</dt><dd class="text-white font-medium"><%= repair.last_repair_at ? formatDate(repair.last_repair_at) : '—' %></dd></div>
+    <div><dt class="text-xs text-slate-500 mb-0.5">Faults</dt><dd class="text-white font-medium"><%= repair.faults || 0 %><%= repair.last_fault_at ? ' · last ' + formatDate(repair.last_fault_at) : '' %></dd></div>
+    <div><dt class="text-xs text-slate-500 mb-0.5">Fault chance, 90 days</dt><dd class="font-medium <%= repair.fault.p >= 0.3 ? 'text-rose-400' : 'text-white' %>"><%= Math.round(repair.fault.p * 100) %>%</dd></div>
+  </dl>
+  <% if (repair.held) { %>
+  <p class="mt-4 px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200"><%= repair.label %><%= repair.fault_category ? ' (' + repair.fault_category + ' fault)' : '' %>: never given to a new joinee. It can still be assigned as a replacement or for temporary use, after a warning.<% if (repair.advice && repair.condition === 'faulty') { %> AI advice: <b><%= repair.advice.label %></b>.<% } %></p>
+  <% } else if (repair.condition === 'scrapped') { %>
+  <p class="mt-4 text-xs text-slate-500">Scrapped: it can't be assigned.</p>
+  <% } %>
+</div>

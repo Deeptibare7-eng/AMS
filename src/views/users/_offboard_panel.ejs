@@ -1,0 +1,66 @@
+<%# AI Phase 4: the offboarding check on the exit page. Read-only: it lists what to recover; the form below does the return. %>
+<div class="bg-hams-card border border-violet-500/20 rounded-3xl p-6 mb-6" x-data="offboardCheck(<%= JSON.stringify(hams_url('/users/' + offboardUserId + '/offboarding.json')) %>)" x-init="load()">
+  <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+    <div>
+      <h2 class="font-heading font-semibold text-white flex items-center gap-2"><i data-lucide="clipboard-check" class="w-5 h-5 text-violet-400"></i>Offboarding check</h2>
+      <p class="text-xs text-slate-500 mt-1">Everything to recover from this person, including items the return form below doesn't cover.</p>
+    </div>
+    <button type="button" @click="load()" class="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs text-slate-300 inline-flex items-center gap-1.5" :disabled="loading"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>Check again</button>
+  </div>
+
+  <div x-show="loading" class="text-sm text-slate-400 flex items-center gap-2 py-3">
+    <svg class="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="3" class="opacity-25"></circle><path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3"></path></svg>Checking…
+  </div>
+  <div x-show="error" x-cloak class="rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-200 px-4 py-3 text-sm" x-text="error"></div>
+
+  <template x-if="d && !loading">
+    <div>
+      <div x-show="d.clear" class="rounded-xl border border-emerald-500/25 bg-emerald-500/10 text-emerald-200 px-4 py-3 text-sm flex items-center gap-2"><i data-lucide="circle-check" class="w-4 h-4"></i>Nothing to recover: no devices, accessories, licences or open repairs.</div>
+      <div x-show="!d.clear">
+        <div class="flex flex-wrap gap-2 mb-4 text-xs">
+          <span class="px-2.5 py-1 rounded-lg bg-white/5 text-slate-200"><span x-text="d.counts.assets"></span> device(s)</span>
+          <span class="px-2.5 py-1 rounded-lg bg-white/5 text-slate-200"><span x-text="d.counts.accessories"></span> accessory item(s)</span>
+          <span class="px-2.5 py-1 rounded-lg bg-white/5 text-slate-200"><span x-text="d.counts.licenses"></span> licence(s)</span>
+          <span x-show="d.counts.register" class="px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200"><span x-text="d.counts.register"></span> to check in the register</span>
+          <span x-show="d.counts.repairs" class="px-2.5 py-1 rounded-lg bg-orange-500/10 border border-orange-500/25 text-orange-200"><span x-text="d.counts.repairs"></span> open repair job(s)</span>
+          <span x-show="d.value" class="px-2.5 py-1 rounded-lg bg-white/5 text-slate-400">Device value ₹<span x-text="d.value.toLocaleString('en-IN')"></span></span>
+        </div>
+        <ul class="space-y-1.5 text-sm">
+          <template x-for="a in d.assets" :key="'a' + a.id">
+            <li class="flex flex-wrap gap-x-2"><span class="text-slate-500 w-20 shrink-0">Collect</span><a :href="base + '/assets/' + a.id" class="text-blue-400 hover:text-blue-300" x-text="a.asset_tag"></a><span class="text-slate-300" x-text="[a.category, a.model_number || a.name].filter(Boolean).join(' · ')"></span><span class="text-slate-500 text-xs" x-show="a.since" x-text="'since ' + a.since"></span></li>
+          </template>
+          <template x-for="x in d.accessories" :key="'x' + x.id">
+            <li class="flex gap-2"><span class="text-slate-500 w-20 shrink-0">Collect</span><span class="text-slate-300" x-text="x.name + (x.qty > 1 ? ' ×' + x.qty : '')"></span></li>
+          </template>
+          <template x-for="l in d.licenses" :key="'l' + l.id">
+            <li class="flex gap-2"><span class="text-slate-500 w-20 shrink-0">Revoke</span><span class="text-slate-300" x-text="l.name + ' (licence)'"></span></li>
+          </template>
+          <template x-for="r in d.repairs" :key="'r' + r.id">
+            <li class="flex flex-wrap gap-x-2"><span class="text-orange-300/80 w-20 shrink-0">Repair</span><a :href="base + '/repairs/jobs/' + r.id" class="text-blue-400 hover:text-blue-300" x-text="'Job #' + r.id"></a><span class="text-slate-300" x-text="r.asset_tag + ' · ' + r.stage.replace(/_/g, ' ')"></span><span class="text-slate-500 text-xs">send it back to stock, not to them</span></li>
+          </template>
+          <template x-for="g in d.register" :key="'g' + g.id">
+            <li class="flex flex-wrap gap-x-2"><span class="text-amber-300/80 w-20 shrink-0">Check</span><a :href="base + '/assets/' + g.id" class="text-blue-400 hover:text-blue-300" x-text="g.asset_tag"></a><span class="text-slate-300" x-text="g.model_number || g.name"></span><span class="text-slate-500 text-xs" x-text="'register says theirs (CTID), but ' + g.note"></span></li>
+          </template>
+        </ul>
+      </div>
+    </div>
+  </template>
+</div>
+<script>
+  function offboardCheck(url) {
+    return {
+      base: <%- JSON.stringify(hams_url('')) %>.replace(/\/$/, ''), d: null, loading: false, error: '',
+      async load() {
+        this.loading = true; this.error = '';
+        try {
+          const r = await fetch(url, { headers: { Accept: 'application/json' } });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || 'The check could not run.');
+          this.d = j;
+        } catch (e) { this.error = e.message + ' The return form below still works.'; this.d = null; }
+        this.loading = false;
+        this.$nextTick(() => window.lucide && window.lucide.createIcons());
+      }
+    };
+  }
+</script>

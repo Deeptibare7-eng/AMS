@@ -121,6 +121,14 @@ SELECT (SELECT id FROM roles WHERE name='employee'), p.id FROM permissions p
 WHERE p.name IN ('requests.view', 'requests.create', 'dashboard.view')
 ON CONFLICT DO NOTHING;
 
+-- Faulty & Repairs permissions (created by database/repairs.sql, before the roles exist on a new database):
+-- admins and asset managers manage, Location SPOCs view and update at their sites.
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT r.id, p.id FROM roles r JOIN permissions p ON p.module = 'repairs'
+ WHERE r.name IN ('super_admin', 'it_admin', 'asset_manager')
+    OR (r.name = 'location_spoc' AND p.action IN ('view', 'update'))
+ON CONFLICT DO NOTHING;
+
 INSERT INTO settings (group_key, setting_key, setting_value, setting_type) VALUES
 ('branding', 'app_name', 'HAMS Enterprise', 'string'),
 ('branding', 'app_tagline', 'Enterprise Asset Management', 'string'),

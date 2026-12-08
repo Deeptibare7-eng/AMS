@@ -1,0 +1,143 @@
+<%
+  const card = 'bg-hams-card border border-white/5 rounded-3xl p-6';
+  const field = 'px-3 py-2 rounded-xl bg-hams-bg border border-white/10 text-sm outline-none focus:border-blue-500';
+  const qs = (over = {}) => {
+    const q = { ...f, page: '', ...over };
+    const p = Object.entries(q).filter(([k, v]) => v !== '' && v !== null && v !== undefined && !(k === 'sort' && v === 'oldest') && !(k === 'page' && Number(v) <= 1));
+    return '/ai/aging' + (p.length ? '?' + p.map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&') : '');
+  };
+  const here = qs({ page: list.page });
+  const yrs = m => { const a = Math.abs(m); const y = a / 12; return y >= 1 ? (Math.round(y * 10) / 10) + ' yr' : Math.round(a) + ' mo'; };
+  const total = Object.values(sum.suggestion).reduce((a, b) => a + b, 0);
+  const condCol = { New: 'sky', Good: 'emerald', Fair: 'yellow', Poor: 'orange', Damaged: 'rose' };
+%>
+<div class="flex flex-wrap items-start justify-between gap-4 mb-6">
+  <div class="min-w-0">
+    <h1 class="font-heading text-2xl md:text-3xl font-bold text-white flex items-center gap-3"><i data-lucide="hourglass" class="w-7 h-7 text-amber-400"></i>Asset Aging</h1>
+    <p class="text-sm text-slate-500 mt-1 max-w-3xl">Age from the purchase date, adjusted by condition: a Poor laptop ages 1.5× as fast as a Good one. Each asset gets a suggested status. The oldest purchases come first. Suggestions are advice: nothing changes until you act on them.</p>
+  </div>
+  <a href="<%= hams_url('/ai/overview') %>" class="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200 inline-flex items-center gap-2"><i data-lucide="layout-dashboard" class="w-4 h-4"></i>AI Dashboard</a>
+</div>
+
+<div class="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-4">
+  <a href="<%= hams_url(qs({ suggestion: '' })) %>" class="rounded-3xl p-5 border <%= !f.suggestion ? 'bg-white/10 border-white/20' : 'bg-hams-card border-white/5 hover:border-white/10' %>">
+    <div class="text-xs text-slate-400">All aged assets</div><div class="text-2xl font-bold text-white mt-1"><%= total.toLocaleString('en-IN') %></div>
+    <div class="text-[11px] text-slate-500 mt-1">in use or in stock</div>
+  </a>
+  <% for (const [k, s] of Object.entries(SUGGESTIONS)) { %>
+  <a href="<%= hams_url(qs({ suggestion: f.suggestion === k ? '' : k })) %>" class="rounded-3xl p-5 border <%= f.suggestion === k ? 'bg-' + s.color + '-500/15 border-' + s.color + '-500/40' : 'bg-hams-card border-white/5 hover:border-white/10' %>">
+    <div class="text-xs text-<%= s.color %>-300 font-medium"><%= s.label %></div>
+    <div class="text-2xl font-bold text-white mt-1"><%= (sum.suggestion[k] || 0).toLocaleString('en-IN') %></div>
+    <div class="text-[11px] text-slate-500 mt-1"><%= s.hint %></div>
+  </a>
+  <% } %>
+</div>
+
+<div class="flex flex-wrap items-center gap-2 mb-6 text-xs">
+  <span class="text-slate-500 mr-1">Condition:</span>
+  <% for (const c of CONDITIONS) { %>
+  <a href="<%= hams_url(qs({ condition: f.condition === c ? '' : c })) %>" class="px-2.5 py-1 rounded-lg border <%= f.condition === c ? 'border-' + condCol[c] + '-500/40 bg-' + condCol[c] + '-500/15 text-white' : 'border-white/5 text-slate-400 hover:text-slate-200' %>">
+    <%= c %> <span class="text-slate-500"><%= (sum.condition[c] || 0).toLocaleString('en-IN') %></span> <span class="text-slate-600">· <%= FACTOR[c] %>×</span>
+  </a>
+  <% } %>
+  <% if (sum.inferred) { %><span class="text-slate-500 ml-2"><%= sum.inferred.toLocaleString('en-IN') %> conditions are inferred (from repairs, quality grade or age) until someone records one.</span><% } %>
+</div>
+
+<form method="GET" action="<%= hams_url('/ai/aging') %>" class="flex flex-wrap items-end gap-3 mb-4">
+  <% if (f.suggestion) { %><input type="hidden" name="suggestion" value="<%= f.suggestion %>"><% } %>
+  <% if (f.condition) { %><input type="hidden" name="condition" value="<%= f.condition %>"><% } %>
+  <div><label class="block text-[11px] text-slate-500 mb-1">Search</label><input name="q" value="<%= f.q %>" placeholder="Tag, serial, name, model" class="<%= field %> w-56"></div>
+  <div><label class="block text-[11px] text-slate-500 mb-1">Category</label>
+    <select name="category" class="<%= field %> w-44"><option value="">All</option><% for (const c of sum.categories) { %><option <%= f.category === c ? 'selected' : '' %>><%= c %></option><% } %></select></div>
+  <div><label class="block text-[11px] text-slate-500 mb-1">Site / location</label><input name="site" value="<%= f.site %>" class="<%= field %> w-40"></div>
+  <div><label class="block text-[11px] text-slate-500 mb-1">Order</label>
+    <select name="sort" class="<%= field %>">
+      <% for (const [k, l] of [['oldest', 'Oldest purchase first'], ['remaining', 'Least life left first'], ['newest', 'Newest first'], ['tag', 'Asset tag']]) { %><option value="<%= k %>" <%= f.sort === k ? 'selected' : '' %>><%= l %></option><% } %>
+    </select></div>
+  <button class="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-sm text-white">Apply</button>
+  <% if (f.q || f.category || f.site || f.condition || f.suggestion) { %><a href="<%= hams_url('/ai/aging') %>" class="text-xs text-slate-400 hover:text-white pb-2.5">Clear filters</a><% } %>
+</form>
+
+<form method="POST" x-data="{ n: 0 }" @change="n = $el.querySelectorAll('input[name=ids]:checked').length"><%- csrf_field %>
+  <input type="hidden" name="back" value="<%= here %>">
+  <% if (canEdit) { %>
+  <div class="mb-3 flex flex-wrap items-center gap-3 px-4 py-3 rounded-2xl bg-white/[0.03] border border-white/5">
+    <span class="text-sm text-slate-300"><span x-text="n"></span> selected</span>
+    <select name="condition" class="<%= field %>"><% for (const c of CONDITIONS) { %><option><%= c %></option><% } %></select>
+    <button formaction="<%= hams_url('/ai/aging/condition') %>" :disabled="!n" class="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-sm text-white disabled:opacity-40">Record condition</button>
+    <span class="w-px h-6 bg-white/10"></span>
+    <button formaction="<%= hams_url('/ai/aging/recycle') %>" :disabled="!n" class="px-3 py-2 rounded-xl bg-emerald-600/80 hover:bg-emerald-500 text-sm text-white disabled:opacity-40 inline-flex items-center gap-1.5"><i data-lucide="recycle" class="w-4 h-4"></i>Green Recycle selected</button>
+    <% if (f.suggestion === 'recycle' && list.total) { %>
+    <button formaction="<%= hams_url('/ai/aging/recycle') %>" name="all" value="1" class="px-3 py-2 rounded-xl bg-emerald-600/30 hover:bg-emerald-600/50 text-sm text-emerald-100 inline-flex items-center gap-1.5"
+            onclick="this.form.querySelectorAll('input[name=ids]').forEach(i => i.checked = false)"><i data-lucide="recycle" class="w-4 h-4"></i>All <%= Math.min(list.total, 5000).toLocaleString('en-IN') %> Recycle suggestions<%= f.category ? ' (' + f.category + ')' : '' %>, oldest first</button>
+    <input type="hidden" name="suggestion" value="recycle"><% if (f.category) { %><input type="hidden" name="category" value="<%= f.category %>"><% } %>
+    <% } %>
+    <span class="text-xs text-slate-500">Green Recycle opens the recycle form to review first.</span>
+  </div>
+  <% } %>
+
+  <div class="bg-hams-card border border-white/5 rounded-3xl overflow-hidden">
+    <div class="overflow-x-auto"><table class="w-full min-w-[1100px] text-sm">
+      <thead><tr class="text-left text-xs text-slate-500 border-b border-white/5">
+        <% if (canEdit) { %><th class="px-4 py-2 w-8"><input type="checkbox" onclick="this.closest('form').querySelectorAll('input[name=ids]').forEach(i => i.checked = this.checked)"></th><% } %>
+        <th class="px-4 py-2 font-medium">Asset</th><th class="px-4 py-2 font-medium">Category</th><th class="px-4 py-2 font-medium">Purchased</th>
+        <th class="px-4 py-2 font-medium">Age</th><th class="px-4 py-2 font-medium">Condition</th><th class="px-4 py-2 font-medium w-48">Life left</th>
+        <th class="px-4 py-2 font-medium">Suggested</th><th class="px-4 py-2 font-medium w-[30%]">Why</th>
+      </tr></thead>
+      <tbody>
+        <% if (!list.rows.length) { %><tr><td colspan="9" class="px-6 py-8 text-center text-slate-500">No assets match.</td></tr><% } %>
+        <% for (const r of list.rows) { const s = SUGGESTIONS[r.suggestion]; const left = Math.max(0, Math.min(100, r.remaining_m / r.life_m * 100)); %>
+        <tr class="border-b border-white/5 hover:bg-white/[0.02] align-top">
+          <% if (canEdit) { %><td class="px-4 py-3"><input type="checkbox" name="ids" value="<%= r.id %>"></td><% } %>
+          <td class="px-4 py-3"><a href="<%= hams_url('/assets/' + r.id) %>" class="text-white hover:underline"><%= r.asset_tag %></a><div class="text-xs text-slate-500"><%= [r.name, r.serial_number].filter(Boolean).join(' · ') %></div></td>
+          <td class="px-4 py-3 text-slate-300"><%= r.category || '–' %></td>
+          <td class="px-4 py-3 text-slate-300 whitespace-nowrap"><%= r.purchase_date %></td>
+          <td class="px-4 py-3 text-slate-300 whitespace-nowrap"><%= yrs(r.age_m) %></td>
+          <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-lg text-xs bg-<%= condCol[r.cond] %>-500/10 text-<%= condCol[r.cond] %>-300"><%= r.cond %></span><% if (r.inferred) { %><div class="text-[10px] text-slate-600 mt-0.5">inferred</div><% } %></td>
+          <td class="px-4 py-3">
+            <div class="h-1.5 rounded-full bg-white/5 overflow-hidden"><div class="h-full rounded-full bg-<%= s.color %>-400" style="width: <%= left.toFixed(0) %>%"></div></div>
+            <div class="text-[11px] mt-1 <%= r.remaining_m > 0 ? 'text-slate-400' : 'text-rose-300' %>"><%= r.remaining_m > 0 ? yrs(r.remaining_m) + ' of ' + yrs(r.life_m) : yrs(r.remaining_m) + ' past' %></div>
+          </td>
+          <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-lg text-xs font-medium bg-<%= s.color %>-500/15 text-<%= s.color %>-300 whitespace-nowrap"><%= s.label %></span></td>
+          <td class="px-4 py-3 text-xs text-slate-400"><%= r.reason %></td>
+        </tr>
+        <% } %>
+      </tbody>
+    </table></div>
+    <div class="px-6 py-3 flex items-center justify-between text-xs text-slate-500">
+      <span><%= list.total.toLocaleString('en-IN') %> asset(s) · page <%= list.page %> of <%= list.pages %></span>
+      <span class="flex gap-2">
+        <% if (list.page > 1) { %><a href="<%= hams_url(qs({ page: list.page - 1 })) %>" class="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10">Previous</a><% } %>
+        <% if (list.page < list.pages) { %><a href="<%= hams_url(qs({ page: list.page + 1 })) %>" class="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10">Next</a><% } %>
+      </span>
+    </div>
+  </div>
+</form>
+
+<div class="mt-6 grid lg:grid-cols-3 gap-6">
+  <div class="<%= card %>">
+    <h2 class="font-heading font-semibold text-white mb-3">How the suggestion is made</h2>
+    <ol class="space-y-2 text-sm text-slate-400 list-decimal ml-4">
+      <li>Effective age = age × condition factor (New 0.85×, Good 1×, Fair 1.2×, Poor 1.5×, Damaged 1.75×).</li>
+      <li>Life left = expected life for the category − effective age.</li>
+      <li><span class="text-rose-300">Recycle</span>: no life left and Poor or Damaged, or 25% past its life.</li>
+      <li><span class="text-orange-300">Needs Repair</span>: Damaged with life left.</li>
+      <li><span class="text-amber-300">Replace Soon</span>: under 6 months left.</li>
+      <li><span class="text-emerald-300">Active</span>: everything else.</li>
+    </ol>
+    <p class="mt-3 text-xs text-slate-500">Without a recorded condition it is inferred: faulty or in repair → Damaged; quality grade Poor → Poor, Acceptable → Fair; under 6 months old → New; otherwise Good. Virtual machines, licences and consumables are left out.</p>
+  </div>
+  <div class="lg:col-span-2 <%= card %>">
+    <h2 class="font-heading font-semibold text-white mb-1">Expected life by category (months)</h2>
+    <p class="text-xs text-slate-500 mb-4"><%= canAdmin ? 'Change these to match your refresh policy.' : 'Set by an administrator.' %></p>
+    <form method="POST" action="<%= hams_url('/ai/aging/life') %>"><%- csrf_field %>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <% for (const [k, v] of Object.entries(life)) { %>
+        <div><label class="block text-[11px] text-slate-500 mb-1"><%= k === '*' ? 'Anything else' : k %></label>
+          <input type="number" min="6" max="240" name="life_<%= k %>" value="<%= v %>" class="<%= field %> w-full" <%= canAdmin ? '' : 'disabled' %>></div>
+        <% } %>
+      </div>
+      <% if (canAdmin) { %><button class="mt-4 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm text-white">Save expected life</button><% } %>
+    </form>
+  </div>
+</div>

@@ -38,7 +38,8 @@ async function stockMovements(module, id) {
 async function get(module, id) {
   let events = await auditEvents(module, id);
   if (module === 'assets') {
-    events = events.concat(await assetAssignments(id), await assetMaintenance(id), await stockMovements('assets', id));
+    events = events.concat(await assetAssignments(id), await assetMaintenance(id), await stockMovements('assets', id),
+      await require('./repairs').timelineEvents(id));
   } else if (['accessories', 'consumables', 'components', 'licenses'].includes(module)) {
     events = events.concat(await stockMovements(module, id));
   }

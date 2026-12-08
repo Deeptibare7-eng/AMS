@@ -44,6 +44,72 @@ Requests + approval auto-checkout · Employee Portal · Users/Departments/Roles/
 monitoring, modules, backups, report schedules, automations, API tokens) · Reports/Exports ·
 Import Center (validated CSV) · Data Transfer (column mapper) · Log Viewer · REST API v1.
 
+AI (Settings → AI; in-house, no external AI service)
+
+Every algorithm is the app's own JavaScript in `src/ai/`: no LLM, no ML library, no API key, no network
+call and no separate service to run. AI only recommends; a person approves every change (AI Approvals).
+
+```bash
+npm run migrate      # ai.sql, ai_m2.sql, ai_m7.sql, ai_m8.sql: new ai_* tables, the 'ai' module (off), ai.* permissions
+```
+
+Then Settings → **AI**: the master switch (also on Settings → Feature Modules) and one switch per capability,
+all off by default: feature snapshots & history, data health, intake suggestions, smart search, refresh risk,
+unusual assets, cost forecast & refresh plan (Refresh Planning), licence compliance, questions in plain
+language (the Ask box on Hardware and in Ctrl+K) and agents working together (AI Runs). The same page shows
+the AI jobs, models (retrain, roll back, pin), drift and feedback. `node bin/hams-cli.js ai:eval` measures the
+AI on the current database (read-only). Details: [docs/ai/RUNBOOK.md](docs/ai/RUNBOOK.md),
+[docs/ai/ARCHITECTURE.md](docs/ai/ARCHITECTURE.md), [docs/ai/MODELS.md](docs/ai/MODELS.md).
+
+The earlier AI Insights page (the Python `ai-service/`) has been removed. `npm run migrate` keeps its tables'
+rows on databases that have them, renamed `legacy_ai_insights_predictions`, `legacy_ai_insights_model_runs`
+and `legacy_ai_insights_documents` (nothing reads them; drop them when no longer needed).
+
+New joiner approval, employee exit and asset lifecycle
+
+* **Workflow** — joiners are imported (New Joinees) → the agent recommends a laptop (+ headphones) from the
+  joiner's site stock → the Location SPOC (or IT) reviews, may change *any* detail (name, email,
+  designation, employment status, joining date, office, laptop, headphones, notes) → **Approve & allocate**
+  checks the laptop out, activates the account and emails the joiner. The approved details are stored as
+  the final record (`new_joinees.approved_snapshot`); every change is in `new_joinee_history`.
+* **Latest approved wins** — each joinee has a `version`; saves and approvals carry the version the reviewer
+  opened, so a stale screen, a second tab or a double click is refused (409) instead of overwriting newer
+  details. The agent never re-drafts a reviewer's choice, and re-importing the joinee sheet doesn't
+  overwrite details a reviewer corrected.
+* **SPOC notifications** — a bell in the header lists joiners awaiting approval (SPOCs: their own sites
+  only; IT: all). The review window opens from the bell, the Location Workspace or New Joinees, and can be
+  maximised. After sign-in a SPOC gets a one-time pop-up (and an in-app notification, once a day) for
+  joiners starting within 14 days.
+* **Employee exit** — Enterprise Directory → user → *Employee exit*: every device, accessory and licence is
+  returned; devices go to **Pending Preparation** and the employee is archived (no sign-in).
+* **Preparation** — sidebar → *Preparation Queue* (or *Mark prepared* on the device): confirm wipe + re-image
+  → back In Stock, or send for repair. A returned device can't be allocated until it is prepared.
+* **Asset Lifecycle** — the device page lists every allocation, return, exit, preparation, repair, stock
+  movement and audit entry in order. Re-allocation adds a new assignment row; nothing earlier is changed.
+  `asset_lifecycle_events` is append-only (a database trigger rejects updates and deletes).
+* Run `npm run migrate` once to apply `database/joinee_lifecycle.sql`.
+
+Asset Planning (sidebar → Asset Planning, `/planning`)
+
+Turns the staffing team's projected joiners (month × location, optional designation) into a month-wise
+asset demand forecast and compares it with live, issuable stock from the Hardware register (the imported
+Asset Data Excel). Runs inside the Node app (`src/services/assetPlanningService.js`) — the AI service is
+not required.
+
+* **Forecast input** — type it in, or upload the e-mailed table (`Joining in | Mumbai | Pune | …`) or a
+  long sheet (`Month, Location, Designation, Joiners`) as .xlsx/.csv. Stored in `staffing_forecasts`.
+* **Prediction** — joiners × assets-per-joiner, learned per city from who holds what in the register
+  (organisation-wide rate when a city has few holders), or a fixed rule per asset type.
+* **Availability** — same stock-site and fitness rules as the New Joinee allocation agent
+  (Machine Name stock code; not reserved, faulty or old / low spec).
+* **Recommendations** — shortages, transfers from surplus cities, purchase quantities with order-by dates,
+  cost savings (register median purchase price), over/understock risks — each with its reasoning and every
+  figure tagged *Actual*, *Forecast input*, *Predicted* or *Assumption*. Export: `/planning/export` (.xlsx).
+* **Assumptions** (city → stock sites, safety stock, lead time, overstock threshold, unit costs …) are
+  editable on the page and saved in settings (`asset_planning.config`).
+* Recommendations only: nothing purchases, moves, edits or deletes assets. Viewing needs `assets.view`;
+  changing the forecast or assumptions needs `assets.checkout`. Run `npm run migrate` once to add the table.
+
 REST API v1
 ```
 GET  /api/v1/assets           Authorization: Bearer hams_<token>

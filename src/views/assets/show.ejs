@@ -1,4 +1,4 @@
-<div x-data="{ checkoutOpen: false, checkinOpen: false }">
+<div x-data="{ checkoutOpen: false, checkinOpen: false, prepareOpen: false }">
 <div class="flex flex-wrap items-center justify-between gap-4 mb-8">
   <div class="flex items-center gap-3">
     <a href="<%= hams_url('/assets') %>" class="p-2 rounded-xl hover:bg-white/5 text-slate-400"><i data-lucide="arrow-left" class="w-5 h-5"></i></a>
@@ -13,10 +13,16 @@
        const isAssigned = !!asset.assigned_to; %>
     <% if (isAssigned) { %>
     <button @click="checkinOpen = true" class="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"><i data-lucide="log-in" class="w-4 h-4"></i>Check In</button>
-    <% } else if (isAvailable) { %>
+    <% } else if (isAvailable || (typeof repair !== 'undefined' && repair && repair.held)) { %>
     <button @click="checkoutOpen = true" class="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium"><i data-lucide="log-out" class="w-4 h-4"></i>Check Out</button>
     <% } else { %>
+    <% if (asset.status === 'returned' && canPrepare) { %>
+    <button @click="prepareOpen = true" class="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-medium"><i data-lucide="sparkles" class="w-4 h-4"></i>Mark prepared</button>
+    <% } else if (asset.status === 'returned') { %>
+    <span class="px-4 py-2.5 rounded-xl bg-amber-500/10 text-amber-300 text-sm">Pending preparation</span>
+    <% } else { %>
     <span class="px-4 py-2.5 rounded-xl bg-white/5 text-slate-500 text-sm">Not Available</span>
+    <% } %>
     <% } %>
     <a href="<%= hams_url('/assets/' + asset.id + '/edit') %>" class="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-300"><i data-lucide="edit-3" class="w-4 h-4"></i>Edit</a>
   </div>
@@ -28,7 +34,8 @@
       <h2 class="font-heading font-semibold text-white mb-5">Asset Profile</h2>
       <dl class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 text-sm">
         <% const profile = [
-          ['Serial', asset.serial_number], ['Model', asset.model_name || asset.model_number],
+          ['Serial / Service Tag', asset.serial_number], ['Model', asset.model_name || asset.model_number],
+          ...(asset.model_name && asset.model_number && asset.model_number !== asset.model_name ? [['Model Number', asset.model_number]] : []),
           ['Category', asset.category_name || asset.category], ['Manufacturer', asset.manufacturer_name],
           ['Supplier', asset.supplier_name], ['Location', asset.location_name],
           ['Purchase Date', formatDate(asset.purchase_date)], ['Warranty Expiry', formatDate(asset.warranty_expiry)]
@@ -78,16 +85,24 @@
     <% if (typeof aiOn !== 'undefined' && aiOn.has('data_quality')) { %><%- await include('../ai/_asset_insights') %><% } %>
     <% if (typeof aiOn !== 'undefined' && (aiOn.has('lifecycle') || aiOn.has('anomaly'))) { %><%- await include('../ai/_asset_risk') %><% } %>
     <% if (typeof aiOn !== 'undefined' && aiOn.has('agents') && await canNav('ai.view', 'ai')) { %><%- await include('../ai/_asset_agents') %><% } %>
+    <% if (typeof repair !== 'undefined' && repair) { %><%- await include('../repairs/_asset_panel') %><% } %>
+    <% if (typeof invoice !== 'undefined' && invoice) { %><%- await include('_invoice_panel') %><% } %>
+    <% if (typeof repairJobs !== 'undefined' && repairJobs && await canNav('repairs.view', 'repairs')) { %><%- await include('../repairs/_jobs_panel', { jobsAssetId: asset.id }) %><% } %>
 
     <div id="history" class="bg-hams-card border border-white/5 rounded-3xl p-6">
-      <h2 class="font-heading font-semibold text-white mb-1">Complete History</h2>
-      <p class="text-xs text-slate-500 mb-5">Purchase and warranty from the register, every allocation and return, stock movements and audit entries — oldest first.</p>
-      <% const KIND = { purchase: ['shopping-cart', 'blue'], warranty: ['shield-check', 'violet'], allocated: ['log-out', 'emerald'], returned: ['log-in', 'amber'], ledger: ['package', 'slate'], audit: ['file-clock', 'slate'] }; %>
+      <div class="flex flex-wrap items-start justify-between gap-3 mb-1">
+        <h2 class="font-heading font-semibold text-white">Asset Lifecycle</h2>
+        <% if (lifecycleNow) { %><span class="px-2.5 py-1 rounded-lg text-xs font-medium <%= lifecycleNow.state === 'Allocated' ? 'bg-blue-500/10 text-blue-300' : lifecycleNow.state === 'Pending preparation' ? 'bg-amber-500/10 text-amber-300' : 'bg-emerald-500/10 text-emerald-300' %>">Now: <%= lifecycleNow.text %></span><% } %>
+      </div>
+      <p class="text-xs text-slate-500 mb-5">Every event in this device's life, oldest first: purchase and warranty, each allocation and return, employee exits, formatting / preparation, repairs, stock movements and audit entries. Earlier holders stay listed when the device is re-allocated — history is never overwritten.</p>
+      <% const KIND = { purchase: ['shopping-cart', 'blue'], warranty: ['shield-check', 'violet'], allocated: ['log-out', 'emerald'], approved: ['clipboard-check', 'emerald'],
+           returned: ['log-in', 'amber'], returned_it: ['log-in', 'amber'], exit: ['user-x', 'rose'], prepared: ['sparkles', 'teal'],
+           repair: ['wrench', 'orange'], repaired: ['check-circle', 'teal'], ledger: ['package', 'slate'], audit: ['file-clock', 'slate'], event: ['circle', 'slate'] }; %>
       <ol class="relative border-l border-white/10 ml-2 space-y-4">
         <% for (const ev of history) { const [icon, c] = KIND[ev.kind] || ['circle', 'slate']; %>
         <li class="ml-5">
           <span class="absolute -left-[9px] mt-1 w-4 h-4 rounded-full bg-<%= c %>-500/15 border border-<%= c %>-500/30 flex items-center justify-center"><i data-lucide="<%= icon %>" class="w-2.5 h-2.5 text-<%= c %>-400"></i></span>
-          <div class="text-[11px] text-slate-500"><%= formatDate(ev.at) %></div>
+          <div class="text-[11px] text-slate-500"><%= formatDateTime(ev.at) %><% if (ev.assignment) { %> · assignment #<%= ev.assignment %><% } %><% if (ev.current) { %> · <span class="text-blue-300">current</span><% } %></div>
           <div class="text-sm text-white"><%= ev.title %></div>
           <% if (ev.detail) { %><div class="text-xs text-slate-400"><%= ev.detail %></div><% } %>
         </li>
@@ -187,6 +202,30 @@
   </aside>
 </div>
 
+<!-- Prepare (format) modal: returned devices go back to stock only after this -->
+<div x-show="prepareOpen" x-cloak class="fixed inset-0 z-[90] flex items-center justify-center px-4">
+  <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="prepareOpen = false"></div>
+  <div class="relative bg-hams-card border border-white/10 rounded-3xl p-6 w-full max-w-md">
+    <h3 class="font-heading font-semibold text-white mb-1">Prepare device for re-use</h3>
+    <p class="text-xs text-slate-500 mb-4">Returned devices can be allocated again only after IT has formatted and checked them.</p>
+    <form method="POST" action="<%= hams_url('/assets/' + asset.id + '/prepare') %>" class="space-y-3" x-data="{ outcome: 'ready' }">
+      <%- csrf_field %>
+      <% for (const [k, label] of Object.entries(prepChecks || {})) { %>
+      <label class="flex items-start gap-2 text-sm text-slate-300"><input type="checkbox" name="<%= k %>" value="1" class="mt-1"> <span><%= label %><%= ['data_wiped', 'os_reimaged'].includes(k) ? ' *' : '' %></span></label>
+      <% } %>
+      <div class="flex gap-4 text-sm text-slate-300 pt-1">
+        <label class="inline-flex items-center gap-2"><input type="radio" name="outcome" value="ready" x-model="outcome"> Ready — back to stock</label>
+        <label class="inline-flex items-center gap-2"><input type="radio" name="outcome" value="repair" x-model="outcome"> Fault found — send for repair</label>
+      </div>
+      <textarea name="notes" rows="2" placeholder="Notes (image version, faults found…)" class="w-full px-4 py-2.5 rounded-xl bg-hams-bg border border-white/10 text-sm"></textarea>
+      <div class="flex justify-end gap-2">
+        <button type="button" @click="prepareOpen = false" class="px-4 py-2 rounded-xl bg-white/5 text-sm text-slate-300">Cancel</button>
+        <button class="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-sm text-white font-medium" x-text="outcome === 'ready' ? 'Mark prepared' : 'Send for repair'"></button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Checkout modal -->
 <div x-show="checkoutOpen" x-cloak class="fixed inset-0 z-[90] flex items-center justify-center px-4">
   <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="checkoutOpen = false"></div>
@@ -205,13 +244,20 @@
       <div>
         <label class="block text-xs font-medium text-slate-400 mb-1.5">Condition</label>
         <select name="checkout_condition" class="w-full px-4 py-2.5 rounded-xl bg-hams-bg border border-white/10 text-sm">
-          <option value="good">Good</option><option value="fair">Fair</option><option value="new">New</option>
+          <option value="needs_preparation" selected>Returned to IT — format / prepare before re-use</option>
+              <option value="good">Good — ready to re-issue now</option><option value="fair">Fair</option><option value="new">New</option>
         </select>
       </div>
       <div>
         <label class="block text-xs font-medium text-slate-400 mb-1.5">Notes</label>
         <textarea name="checkout_notes" rows="2" class="w-full px-4 py-2.5 rounded-xl bg-hams-bg border border-white/10 text-sm"></textarea>
       </div>
+      <% if (typeof repair !== 'undefined' && repair && repair.held) { %>
+      <div class="px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 space-y-2">
+        <p><b>This asset is <%= repair.label %></b><%= repair.fault_category ? ' (' + repair.fault_category + ' fault)' : '' %>. Use it only as a replacement or for temporary use; it never goes to a new joinee.</p>
+        <label class="flex items-center gap-2"><input type="checkbox" name="condition_ack" value="1" required> I understand, assign it anyway</label>
+      </div>
+      <% } %>
       <div class="flex justify-end gap-2">
         <button type="button" @click="checkoutOpen = false" class="px-4 py-2 rounded-xl bg-white/5 text-sm text-slate-300">Cancel</button>
         <button type="submit" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm text-white font-medium">Check Out</button>

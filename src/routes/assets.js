@@ -11,6 +11,7 @@ const timelineService = require('../services/timelineService');
 const catalogService = require('../services/catalogService');
 const stockSite = require('../services/stockSiteService');
 const locationStock = require('../services/locationStockService');
+const assetLifecycle = require('../services/assetLifecycleService');
 const aiSearch = require('../ai/search/service');
 const aiAsk = require('../ai/agents/assistant');
 const { authRequired, currentUser } = require('../middleware/auth');
@@ -395,6 +396,7 @@ router.get('/assets/:id', authRequired, perm('assets.view'), mod('assets'), asyn
     const user = await currentUser(req);
     const asset = await assetService.getAsset(intOr(req.params.id), user);
     if (!asset) return res.renderPage('_error', { message: 'Asset not found', statusCode: 404 });
+    const timeline = await assetLifecycle.timeline(asset);
     res.renderPage('assets/show', {
       asset,
       references: await assetService.getReferenceData(user),
@@ -403,7 +405,14 @@ router.get('/assets/:id', authRequired, perm('assets.view'), mod('assets'), asyn
       custom_fields: await customFieldService.getFieldsByCategory(asset.category_id || 0),
       book_value: assetService.calculateDepreciation(asset),
       insight: stockSite.assetInsight(asset),
-      history: await locationStock.history(asset)
+      // Complete lifecycle: every allocation, return, exit, preparation and repair, oldest first.
+      history: timeline.events,
+      lifecycleNow: timeline.current,
+      prepChecks: assetLifecycle.PREP_CHECKS,
+      canPrepare: await authz.can('assets.checkout', user),
+      repair: await require('../services/repairs').assetSummary(asset.id), // Faulty & Repairs card (null when not installed)
+      invoice: await require('../ai/automation/invoices').forAsset(asset).catch(() => null), // Purchase invoice card (AI Phase 1)
+      repairJobs: await require('../services/repairs/jobs').forAsset(asset.id).catch(() => null) // Repair history (AI Phase 3)
     });
   } catch (err) { next(err); }
 });

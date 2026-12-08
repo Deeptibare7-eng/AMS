@@ -1,0 +1,1231 @@
+<div class="space-y-6" x-data="planner()" x-init="init()">
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div class="min-w-0 flex-1">
+      <h1 class="text-3xl font-heading font-semibold text-white mb-1">Asset Planning</h1>
+      <p class="text-slate-400">Predicted asset demand for upcoming joiners, compared with the stock that is really on the shelves &mdash; with transfer and purchase recommendations.</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs">
+        <i data-lucide="info" class="w-4 h-4"></i> Recommendations only &middot; no asset is changed
+      </span>
+      <a :href="EXPORT + (quarter ? '?quarter=' + quarter : '')" href="<%= hams_url('/planning/export') %>" class="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-sm">
+        <i data-lucide="file-spreadsheet" class="w-4 h-4"></i> Export plan
+      </a>
+    </div>
+  </div>
+
+  <!-- tabs -->
+  <div class="flex flex-wrap gap-2 border-b border-white/5 pb-3">
+    <template x-for="t in tabs" :key="t.id">
+      <button @click="open(t.id)" class="px-4 py-2 rounded-xl text-sm font-medium transition"
+              :class="tab === t.id ? 'bg-blue-600 text-white' : 'bg-white/5 text-slate-300 hover:bg-white/10'" x-text="t.label"></button>
+    </template>
+  </div>
+
+  <div x-show="error" x-cloak class="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3 text-sm text-amber-200" x-text="error"></div>
+  <div x-show="notice" x-cloak class="bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3 text-sm text-emerald-200" x-text="notice"></div>
+  <div x-show="busy" x-cloak class="text-sm text-slate-400 flex items-center gap-2"><span class="inline-block w-3 h-3 rounded-full bg-blue-400 animate-pulse"></span><span x-text="busy"></span></div>
+
+  <!-- legend: what the figure badges mean -->
+  <div x-show="tab !== 'forecast'" class="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+    <span class="font-medium text-slate-300">Figures:</span>
+    <template x-for="k in ['actual','input','predicted','assumption']" :key="k">
+      <span class="inline-flex items-center gap-1.5"><span class="px-2 py-0.5 rounded-full border" :class="kindClass(k)" x-text="kindLabel(k)"></span><span x-text="kindHelp(k)"></span></span>
+    </template>
+  </div>
+
+  <!-- plan period: next months or one quarter -->
+  <div x-show="tab === 'dashboard' || tab === 'stock' || tab === 'recs'" x-cloak class="bg-white/5 border border-white/5 rounded-2xl p-4 flex flex-wrap items-center gap-3 text-sm">
+    <span class="text-xs text-slate-400 uppercase tracking-wider">Plan period</span>
+    <button type="button" @click="setQuarter(null)" class="px-3 py-2 rounded-xl border"
+            :class="!quarter ? 'bg-blue-600 border-blue-500 text-white' : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'"
+            x-text="'Next ' + (cfg.horizon_months || 3) + ' months'"></button>
+    <select x-model.number="qYear" class="rounded-xl px-3 py-2" title="Year">
+      <template x-for="y in quarterYears()" :key="y"><option :value="y" x-text="yearLabel(y)" :selected="y === qYear"></option></template>
+    </select>
+    <div class="flex flex-wrap gap-2">
+      <template x-for="q in (plan.quarters || []).filter(x => x.year === qYear)" :key="q.key">
+        <button type="button" @click="setQuarter(q.key)" :disabled="q.past"
+                :title="q.past ? 'This quarter is over' : (q.forecast_months ? q.forecast_months + ' month(s) with forecast' : 'No forecast entered for this quarter')"
+                class="px-3 py-1.5 rounded-xl border text-left leading-tight disabled:opacity-40 disabled:cursor-not-allowed"
+                :class="quarter === q.key ? 'bg-blue-600 border-blue-500 text-white' : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'">
+          <span class="block font-medium" x-text="q.quarter"></span>
+          <span class="block text-[11px] opacity-80" x-text="q.range + (q.past ? '' : q.forecast_months ? '' : ' · no forecast')"></span>
+        </button>
+      </template>
+    </div>
+    <span class="text-xs text-slate-400 basis-full" x-text="periodNote()"></span>
+  </div>
+
+  <!-- filters -->
+  <div x-show="tab === 'dashboard' || tab === 'stock' || tab === 'recs'" x-cloak class="bg-white/5 border border-white/5 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-sm">
+    <div class="relative min-w-0" x-data="{ open: false }" @click.outside="open = false">
+      <span class="text-xs text-slate-400 uppercase tracking-wider">Location</span>
+      <button type="button" @click="open = !open" class="mt-1 w-full rounded-xl px-3 py-2 text-left flex items-center justify-between gap-2" style="background: var(--hams-bg); border: 1px solid var(--hams-border)">
+        <span class="truncate" x-text="pick('city', 'All locations')"></span><i data-lucide="chevron-down" class="w-4 h-4 text-slate-500 shrink-0"></i></button>
+      <div x-show="open" x-cloak class="absolute z-30 mt-1 w-full max-h-64 overflow-y-auto bg-hams-card border border-white/10 rounded-xl p-2 shadow-xl">
+        <div class="flex justify-between px-1 pb-1 mb-1 border-b border-white/5 text-[11px]">
+          <button type="button" class="text-blue-400 hover:underline" @click="f.city = (plan.cities || []).map(o => o); redraw()">Select all</button>
+          <button type="button" class="text-slate-400 hover:underline" @click="f.city = []; redraw()">Clear</button></div>
+        <template x-for="o in (plan.cities || [])" :key="o">
+          <label class="flex items-center gap-2 px-1 py-1 rounded-lg hover:bg-white/5 cursor-pointer text-sm text-slate-300">
+            <input type="checkbox" :value="o" x-model="f.city" @change="redraw()"> <span x-text="o"></span></label>
+        </template>
+      </div>
+    </div>
+    <div class="relative min-w-0" x-data="{ open: false }" @click.outside="open = false">
+      <span class="text-xs text-slate-400 uppercase tracking-wider">Month</span>
+      <button type="button" @click="open = !open" class="mt-1 w-full rounded-xl px-3 py-2 text-left flex items-center justify-between gap-2" style="background: var(--hams-bg); border: 1px solid var(--hams-border)">
+        <span class="truncate" x-text="pick('month', 'All plan months')"></span><i data-lucide="chevron-down" class="w-4 h-4 text-slate-500 shrink-0"></i></button>
+      <div x-show="open" x-cloak class="absolute z-30 mt-1 w-full max-h-64 overflow-y-auto bg-hams-card border border-white/10 rounded-xl p-2 shadow-xl">
+        <div class="flex justify-between px-1 pb-1 mb-1 border-b border-white/5 text-[11px]">
+          <button type="button" class="text-blue-400 hover:underline" @click="f.month = (plan.months || []).map(o => o.key); redraw()">Select all</button>
+          <button type="button" class="text-slate-400 hover:underline" @click="f.month = []; redraw()">Clear</button></div>
+        <template x-for="o in (plan.months || [])" :key="o.key">
+          <label class="flex items-center gap-2 px-1 py-1 rounded-lg hover:bg-white/5 cursor-pointer text-sm text-slate-300">
+            <input type="checkbox" :value="o.key" x-model="f.month" @change="redraw()"> <span x-text="o.label"></span></label>
+        </template>
+      </div>
+    </div>
+    <div class="relative min-w-0" x-data="{ open: false }" @click.outside="open = false">
+      <span class="text-xs text-slate-400 uppercase tracking-wider">Asset type</span>
+      <button type="button" @click="open = !open" class="mt-1 w-full rounded-xl px-3 py-2 text-left flex items-center justify-between gap-2" style="background: var(--hams-bg); border: 1px solid var(--hams-border)">
+        <span class="truncate" x-text="pick('category', 'All asset types')"></span><i data-lucide="chevron-down" class="w-4 h-4 text-slate-500 shrink-0"></i></button>
+      <div x-show="open" x-cloak class="absolute z-30 mt-1 w-full max-h-64 overflow-y-auto bg-hams-card border border-white/10 rounded-xl p-2 shadow-xl">
+        <div class="flex justify-between px-1 pb-1 mb-1 border-b border-white/5 text-[11px]">
+          <button type="button" class="text-blue-400 hover:underline" @click="f.category = categories().map(o => o); redraw()">Select all</button>
+          <button type="button" class="text-slate-400 hover:underline" @click="f.category = []; redraw()">Clear</button></div>
+        <template x-for="o in categories()" :key="o">
+          <label class="flex items-center gap-2 px-1 py-1 rounded-lg hover:bg-white/5 cursor-pointer text-sm text-slate-300">
+            <input type="checkbox" :value="o" x-model="f.category" @change="redraw()"> <span x-text="o"></span></label>
+        </template>
+      </div>
+    </div>
+    <div class="relative min-w-0" x-data="{ open: false }" @click.outside="open = false">
+      <span class="text-xs text-slate-400 uppercase tracking-wider">Designation (optional)</span>
+      <button type="button" @click="open = !open" class="mt-1 w-full rounded-xl px-3 py-2 text-left flex items-center justify-between gap-2" style="background: var(--hams-bg); border: 1px solid var(--hams-border)">
+        <span class="truncate" x-text="pick('designation', 'All designations')"></span><i data-lucide="chevron-down" class="w-4 h-4 text-slate-500 shrink-0"></i></button>
+      <div x-show="open" x-cloak class="absolute z-30 mt-1 w-full max-h-64 overflow-y-auto bg-hams-card border border-white/10 rounded-xl p-2 shadow-xl">
+        <div class="flex justify-between px-1 pb-1 mb-1 border-b border-white/5 text-[11px]">
+          <button type="button" class="text-blue-400 hover:underline" @click="f.designation = (plan.designations || []).map(o => o); redraw()">Select all</button>
+          <button type="button" class="text-slate-400 hover:underline" @click="f.designation = []; redraw()">Clear</button></div>
+        <template x-for="o in (plan.designations || [])" :key="o">
+          <label class="flex items-center gap-2 px-1 py-1 rounded-lg hover:bg-white/5 cursor-pointer text-sm text-slate-300">
+            <input type="checkbox" :value="o" x-model="f.designation" @change="redraw()"> <span x-text="o || 'Not specified'"></span></label>
+        </template>
+      </div>
+    </div>
+    <div class="flex items-end"><button @click="f = { city: [], month: [], category: [], designation: [] }; redraw()" class="w-full px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300">Clear filters</button></div>
+    <p x-show="f.designation.length" x-cloak class="sm:col-span-2 lg:col-span-5 text-xs text-slate-400">The designation filter narrows the demand figures and charts. Stock, transfers and purchases are planned for all designations together (stock is shared between them).</p>
+  </div>
+
+  <!-- ===================== DASHBOARD ===================== -->
+  <section x-show="tab === 'dashboard'" x-cloak class="space-y-4">
+    <template x-if="loaded && !(plan.months || []).length">
+      <div class="bg-blue-500/10 border border-blue-500/20 rounded-2xl p-5 text-sm text-blue-200">
+        <p class="font-semibold mb-1" x-text="quarter ? 'No staffing forecast for ' + plan.period.label + ' yet.' : 'No staffing forecast for the coming months yet.'"></p>
+        <p class="text-blue-200/80">Enter or upload the projected joiners on the <button class="underline" @click="open('forecast')">Forecast</button> tab. Stock figures below are already live from the register.</p>
+      </div>
+    </template>
+
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6 gap-4">
+      <template x-for="c in cards()" :key="c.label">
+        <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0 h-full flex flex-col">
+          <div class="flex items-start justify-between gap-2 mb-2">
+            <p class="text-xs text-slate-400 uppercase tracking-wider min-w-0 break-words" x-text="c.label"></p>
+            <span class="px-2 py-0.5 rounded-full border text-[10px] whitespace-nowrap" :class="kindClass(c.kind)" x-text="kindLabel(c.kind)"></span>
+          </div>
+          <p class="text-2xl font-heading font-semibold break-words" :class="c.tone || 'text-white'" x-text="c.value"></p>
+          <p class="text-xs text-slate-500 mt-1 break-words" x-text="c.sub"></p>
+        </div>
+      </template>
+    </div>
+
+    <div class="grid lg:grid-cols-2 gap-4">
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2"><h2 class="text-lg font-semibold text-white">Predicted demand by month &amp; location</h2>
+          <span class="px-2 py-0.5 rounded-full border text-[10px]" :class="kindClass('predicted')">Predicted</span></div>
+        <div id="plDemandChart" class="w-full min-w-0"></div>
+      </div>
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2"><h2 class="text-lg font-semibold text-white">Usable stock vs. predicted demand</h2>
+          <span class="text-[10px] text-slate-400 whitespace-nowrap">stock = <span :class="kindClass('actual')" class="px-1.5 rounded-full border">Actual</span> · demand = <span :class="kindClass('predicted')" class="px-1.5 rounded-full border">Predicted</span></span></div>
+        <div id="plStockChart" class="w-full min-w-0"></div>
+      </div>
+    </div>
+
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 class="text-lg font-semibold text-white">Top recommendations</h2>
+        <button class="text-sm text-blue-400 hover:underline" @click="open('recs')">All recommendations &rarr;</button>
+      </div>
+      <div class="space-y-3">
+        <template x-for="i in insights().slice(0, 6)" :key="i.id">
+          <div class="rounded-xl border p-4" :class="sevBox(i.severity)" x-data="{ more: false }">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="flex items-start gap-3 min-w-0 flex-1">
+                <span class="mt-0.5 shrink-0 px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider border" :class="sevBadge(i.severity)" x-text="i.severity"></span>
+                <div class="min-w-0"><p class="font-medium text-white break-words" x-text="i.title"></p><p class="text-sm text-slate-400 mt-1 break-words" x-text="i.detail"></p></div>
+              </div>
+              <button class="text-xs text-blue-400 hover:underline whitespace-nowrap" @click="more = !more" x-text="more ? 'Hide explanation' : 'Why?'"></button>
+            </div>
+            <div x-show="more" x-cloak class="mt-3 pl-1 space-y-2 text-sm">
+              <ul class="list-disc pl-5 text-slate-300 space-y-1"><template x-for="w in i.why" :key="w"><li x-text="w"></li></template></ul>
+              <div class="flex flex-wrap gap-2" x-show="i.facts.length">
+                <template x-for="fa in i.facts" :key="fa.label"><span class="px-2 py-1 rounded-lg border text-xs break-words max-w-full" :class="kindClass(fa.kind)" :title="fa.note || kindLabel(fa.kind)"><span x-text="fa.label + ': '"></span><b x-text="fa.value"></b></span></template>
+              </div>
+            </div>
+          </div>
+        </template>
+        <p x-show="loaded && !insights().length" class="text-sm text-slate-400">No recommendations for this selection.</p>
+      </div>
+    </div>
+
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3"><h2 class="text-lg font-semibold text-white">Month-wise demand forecast</h2>
+        <span class="px-2 py-0.5 rounded-full border text-[10px]" :class="kindClass('predicted')">Predicted</span></div>
+      <div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-4">Location</th><th class="pr-4">Asset type</th>
+          <template x-for="m in (plan.months || [])" :key="m.key"><th class="pr-4 text-right" x-text="m.label"></th></template><th class="text-right">Total</th></tr></thead>
+        <tbody>
+          <template x-for="r in demandMatrix()" :key="r.key">
+            <tr class="border-t border-white/5 text-slate-300"><td class="py-2 pr-4" x-text="r.city"></td><td class="pr-4" x-text="r.label"></td>
+              <template x-for="(v, ix) in r.values" :key="ix"><td class="pr-4 text-right" x-text="fmt(v)"></td></template>
+              <td class="text-right font-medium text-white" x-text="fmt(r.total)"></td></tr>
+          </template>
+          <tr x-show="!demandMatrix().length"><td colspan="9" class="py-3 text-slate-500">No predicted demand for this selection.</td></tr>
+        </tbody></table></div>
+    </div>
+  </section>
+
+  <!-- ===================== DEMAND VS STOCK ===================== -->
+  <section x-show="tab === 'stock'" x-cloak class="space-y-4">
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <h2 class="text-lg font-semibold text-white mb-1">Demand vs. availability</h2>
+      <p class="text-sm text-slate-400 mb-3" x-show="!f.month.length">Usable stock (actual, from the register) against predicted demand for the whole plan, plus the safety stock. Net = stock &minus; demand &minus; safety stock.
+        <span x-show="laterQuarter()">For <b x-text="plan.period && plan.period.label"></b> the stock is what is predicted to be left after the joiners of <span x-text="monthNames(plan.prior_months)"></span>.</span></p>
+      <p class="text-sm text-slate-400 mb-3" x-show="f.month.length" x-cloak>For <b x-text="monthNames(f.month)"></b>: stock at the start of the month after earlier plan months are served from the same stock (before transfers and purchases).</p>
+      <div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap">
+          <th class="py-2 pr-3">Asset type</th><th class="pr-3">Location</th>
+          <template x-if="!f.month.length"><th class="pr-3 text-right" x-text="laterQuarter() ? 'Stock at quarter start' : 'Usable stock'"></th></template>
+          <template x-if="f.month.length"><th class="pr-3 text-right">Opening stock</th></template>
+          <th class="pr-3 text-right">Predicted demand</th>
+          <template x-if="!f.month.length"><th class="pr-3 text-right">Safety</th></template>
+          <th class="pr-3 text-right" x-text="f.month.length ? 'Short' : 'Net'"></th>
+          <th class="pr-3 text-right">Cover (months)</th><th class="pr-3">Status</th>
+          <th class="pr-3 text-right">Transfer in / out</th><th class="text-right">Buy</th></tr></thead>
+        <tbody>
+          <template x-for="p in positions()" :key="p.item + p.city">
+            <tr class="border-t border-white/5 text-slate-300 align-top">
+              <td class="py-2 pr-3" x-text="p.label"></td>
+              <td class="pr-3"><span x-text="p.city"></span><span class="block text-xs text-slate-500" x-text="p.sites.length ? p.sites.join(', ') : 'no stock site mapped'"></span></td>
+              <td class="pr-3 text-right"><span class="text-blue-300" x-text="fmt(f.month.length ? monthRow(p).opening : p.available)"></span>
+                <span x-show="!f.month.length && p.available && !p.used_before" class="block text-[11px] text-slate-500 whitespace-nowrap" x-text="p.good || p.acceptable ? (fmt(p.good) + ' good · ' + fmt(p.acceptable) + ' acceptable') : ''"></span>
+                <span x-show="!f.month.length && p.used_before" class="block text-[11px] text-slate-500 whitespace-nowrap" x-text="fmt(p.stock_now) + ' today − ' + fmt(p.used_before) + ' earlier'"></span></td>
+              <td class="pr-3 text-right text-amber-300" x-text="fmt(f.month.length ? monthRow(p).demand : p.demand)"></td>
+              <template x-if="!f.month.length"><td class="pr-3 text-right text-slate-400" x-text="fmt(p.buffer)"></td></template>
+              <td class="pr-3 text-right font-medium" :class="(f.month.length ? -monthRow(p).short : p.net) < 0 ? 'text-rose-400' : 'text-emerald-400'"
+                  x-text="f.month.length ? fmt(monthRow(p).short) : (p.net > 0 ? '+' : '') + fmt(p.net)"></td>
+              <td class="pr-3 text-right" x-text="p.cover_months === null ? '—' : p.cover_months"></td>
+              <td class="pr-3"><span class="px-2 py-0.5 rounded-full border text-xs whitespace-nowrap" :class="statusClass(p.status)" x-text="statusLabel(p.status)"></span></td>
+              <td class="pr-3 text-right" x-text="(p.transfer_in ? '+' + fmt(p.transfer_in) : '0') + ' / ' + (p.transfer_out ? '-' + fmt(p.transfer_out) : '0')"></td>
+              <td class="text-right font-medium" :class="p.purchase ? 'text-rose-300' : 'text-slate-500'" x-text="fmt(p.purchase)"></td>
+            </tr>
+          </template>
+          <tr x-show="loaded && !positions().length"><td colspan="10" class="py-3 text-slate-500">Nothing for this selection.</td></tr>
+        </tbody></table></div>
+    </div>
+
+    <div class="grid lg:grid-cols-2 gap-4">
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2"><h2 class="text-lg font-semibold text-white">In stock but not issuable</h2>
+          <span class="px-2 py-0.5 rounded-full border text-[10px]" :class="kindClass('actual')">Actual</span></div>
+        <p class="text-sm text-slate-400 mb-3">Excluded from availability: out of warranty, or not fit to hand out under the New Joinee allocation rules.</p>
+        <div class="overflow-auto max-h-80"><table class="w-full text-sm">
+          <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Site</th><th class="pr-3">Type</th><th class="pr-3">Reason</th><th class="text-right">Units</th></tr></thead>
+          <tbody><template x-for="u in unusable()" :key="u.site + u.category + u.reason">
+            <tr class="border-t border-white/5 text-slate-300"><td class="py-1.5 pr-3" x-text="u.site"></td><td class="pr-3" x-text="u.category"></td><td class="pr-3" x-text="u.reason"></td><td class="text-right" x-text="fmt(u.units)"></td></tr>
+          </template></tbody></table></div>
+      </div>
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2"><h2 class="text-lg font-semibold text-white">Usable stock outside the planned cities</h2>
+          <span class="px-2 py-0.5 rounded-full border text-[10px]" :class="kindClass('actual')">Actual</span></div>
+        <p class="text-sm text-slate-400 mb-3">Not counted for any city (e.g. Wilco Source or overseas stock). Map a site to a city under Assumptions to include it.</p>
+        <div class="overflow-auto max-h-80"><table class="w-full text-sm">
+          <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Site</th><th class="pr-3">Type</th><th class="text-right">Units</th></tr></thead>
+          <tbody><template x-for="o in (plan.outside || [])" :key="o.site + o.category">
+            <tr class="border-t border-white/5 text-slate-300"><td class="py-1.5 pr-3" x-text="o.site"></td><td class="pr-3" x-text="o.category"></td><td class="text-right" x-text="fmt(o.units)"></td></tr>
+          </template>
+          <tr x-show="loaded && !(plan.outside || []).length"><td colspan="3" class="py-2 text-slate-500">None.</td></tr></tbody></table></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== RECOMMENDATIONS ===================== -->
+  <section x-show="tab === 'recs'" x-cloak class="space-y-4">
+    <div class="grid lg:grid-cols-2 gap-4">
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3"><h2 class="text-lg font-semibold text-white">Suggested purchases</h2>
+          <span class="text-sm text-slate-400" x-text="purchases().length ? inr(sum(purchases(), 'cost')) + ' estimated' : ''"></span></div>
+        <div class="overflow-x-auto"><table class="w-full text-sm">
+          <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Asset type</th><th class="pr-3">Location</th><th class="pr-3 text-right">Qty</th><th class="pr-3">Needed in</th><th class="pr-3">Order by</th><th class="text-right">Est. cost</th></tr></thead>
+          <tbody>
+            <template x-for="b in purchases()" :key="b.item + b.city">
+              <tr class="border-t border-white/5 text-slate-300"><td class="py-2 pr-3" x-text="b.label"></td><td class="pr-3" x-text="b.city"></td>
+                <td class="pr-3 text-right font-medium text-white" x-text="fmt(b.qty)" :title="fmt(b.shortage_units) + ' shortage + ' + fmt(b.buffer_units) + ' safety stock'"></td>
+                <td class="pr-3" x-text="monthName(b.need_month)"></td>
+                <td class="pr-3"><span :class="b.urgent ? 'text-rose-400 font-medium' : ''" x-text="b.urgent ? 'Now (' + b.order_by + ')' : b.order_by"></span></td>
+                <td class="text-right" :title="b.price_basis" x-text="b.cost ? inr(b.cost) : 'no price'"></td></tr>
+            </template>
+            <tr x-show="loaded && !purchases().length"><td colspan="6" class="py-3 text-emerald-300">No purchases needed: stock and transfers cover the predicted demand and safety stock.</td></tr>
+          </tbody></table></div>
+      </div>
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+        <h2 class="text-lg font-semibold text-white mb-3">Suggested transfers between locations</h2>
+        <div class="overflow-x-auto"><table class="w-full text-sm">
+          <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Asset type</th><th class="pr-3">From</th><th class="pr-3">To</th><th class="pr-3 text-right">Units</th><th>Needed by</th></tr></thead>
+          <tbody>
+            <template x-for="t in transfers()" :key="t.item + t.from_city + t.to_city">
+              <tr class="border-t border-white/5 text-slate-300"><td class="py-2 pr-3" x-text="t.label"></td>
+                <td class="pr-3"><span x-text="t.from_city"></span><span class="block text-xs text-slate-500" x-text="t.from_site ? 'from ' + t.from_site + ' stock' : ''"></span></td>
+                <td class="pr-3" x-text="t.to_city"></td><td class="pr-3 text-right font-medium text-white" x-text="fmt(t.qty)"></td><td x-text="monthName(t.needed_by)"></td></tr>
+            </template>
+            <tr x-show="loaded && !transfers().length"><td colspan="5" class="py-3 text-slate-400">No transfers needed for this selection.</td></tr>
+          </tbody></table></div>
+      </div>
+    </div>
+
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h2 class="text-lg font-semibold text-white">All insights &amp; explanations</h2>
+        <div class="flex flex-wrap gap-1.5">
+          <template x-for="t in insightTypes" :key="t.v">
+            <button type="button" @click="insightType.includes(t.v) ? insightType.splice(insightType.indexOf(t.v), 1) : insightType.push(t.v)"
+                    class="px-2.5 py-1 rounded-full border text-xs" :class="insightType.includes(t.v) ? 'bg-blue-600 border-blue-500 text-white' : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'" x-text="t.l"></button>
+          </template>
+          <button type="button" x-show="insightType.length" @click="insightType = []" class="px-2.5 py-1 text-xs text-slate-400 hover:underline">All types</button>
+        </div>
+      </div>
+      <div class="space-y-3">
+        <template x-for="i in insights().filter(x => !insightType.length || insightType.includes(x.category))" :key="i.id">
+          <div class="rounded-xl border p-4" :class="sevBox(i.severity)" x-data="{ more: false }">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="flex items-start gap-3 min-w-0 flex-1">
+                <span class="mt-0.5 shrink-0 px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider border" :class="sevBadge(i.severity)" x-text="i.severity"></span>
+                <div class="min-w-0"><p class="font-medium text-white break-words" x-text="i.title"></p><p class="text-sm text-slate-400 mt-1 break-words" x-text="i.detail"></p></div>
+              </div>
+              <button class="text-xs text-blue-400 hover:underline whitespace-nowrap" @click="more = !more" x-text="more ? 'Hide explanation' : 'Why?'"></button>
+            </div>
+            <div x-show="more" x-cloak class="mt-3 pl-1 space-y-2 text-sm">
+              <ul class="list-disc pl-5 text-slate-300 space-y-1"><template x-for="w in i.why" :key="w"><li x-text="w"></li></template></ul>
+              <div class="flex flex-wrap gap-2" x-show="i.facts.length">
+                <template x-for="fa in i.facts" :key="fa.label"><span class="px-2 py-1 rounded-lg border text-xs break-words max-w-full" :class="kindClass(fa.kind)" :title="fa.note || kindLabel(fa.kind)"><span x-text="fa.label + ': '"></span><b x-text="fa.value"></b></span></template>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== LAPTOP INVENTORY & NEED ===================== -->
+  <section x-show="tab === 'laptops'" x-cloak class="space-y-4">
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-4 space-y-3 text-sm">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs text-slate-400 uppercase tracking-wider w-20">Location</span>
+        <template x-for="c in ((lap.data && lap.data.cities) || [])" :key="c">
+          <button type="button" @click="lapToggle('city', c)" class="px-3 py-1 rounded-full text-xs border" :class="lap.city.includes(c) ? 'bg-blue-600 border-blue-500 text-white' : 'border-white/10 text-slate-300 hover:bg-white/10'" x-text="c"></button></template>
+        <button type="button" x-show="lap.city.length" @click="lap.city = []" class="text-xs text-slate-400 hover:underline">All</button>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-xs text-slate-400 uppercase tracking-wider w-20">Model type</span>
+        <template x-for="f in ((lap.data && lap.data.families) || [])" :key="f">
+          <button type="button" @click="lapToggle('family', f)" class="px-3 py-1 rounded-full text-xs border" :class="lap.family.includes(f) ? 'bg-blue-600 border-blue-500 text-white' : 'border-white/10 text-slate-300 hover:bg-white/10'" x-text="f"></button></template>
+        <button type="button" x-show="lap.family.length" @click="lap.family = []" class="text-xs text-slate-400 hover:underline">All</button>
+      </div>
+      <div class="flex flex-wrap items-end gap-4">
+        <label class="flex flex-col text-xs text-slate-400">Model
+          <select x-model="lap.model" class="mt-1 rounded-xl px-3 py-2 min-w-[16rem] max-w-full">
+            <option value="">All models</option>
+            <template x-for="m in ((lap.data && lap.data.models) || [])" :key="m.model"><option :value="m.model" x-text="m.model + ' (' + m.total + ')'"></option></template></select></label>
+        <label class="flex flex-col text-xs text-slate-400">Show
+          <select x-model="lap.scope" class="mt-1 rounded-xl px-3 py-2"><option value="all">All laptops</option><option value="stock">In stock only</option><option value="deployed">With employees only</option></select></label>
+        <button type="button" @click="lap.city = []; lap.family = []; lap.model = ''; lap.scope = 'all'" class="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200">Clear filters</button>
+      </div>
+    </div>
+    <p class="text-sm text-slate-500" x-show="lap.loaded && !(lap.data.rows || []).length">No laptops in the register yet. Import the Asset Data register to see counts here.</p>
+
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3" x-show="lap.loaded">
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-4"><p class="text-xs text-slate-400 uppercase tracking-wider mb-1">Laptops in register</p><p class="text-2xl font-heading text-white" x-text="fmt(lapTop().total)"></p>
+        <p class="text-xs text-slate-500 mt-1" x-text="fmt(lapTop().stock) + ' in stock · ' + fmt(lapTop().deployed) + ' with employees' + (lapTop().other ? ' · ' + fmt(lapTop().other) + ' other' : '')"></p></div>
+      <div class="bg-emerald-500/10 border border-emerald-500/20 rounded-2xl p-4"><p class="text-xs text-emerald-300 uppercase tracking-wider mb-1">Good quality</p><p class="text-2xl font-heading text-white" x-text="fmt(lapTop().good)"></p>
+        <p class="text-xs text-emerald-200/80 mt-1" x-text="lapPct(lapTop().good, lapTop().total) + '% · 16 GB+, 11th-gen or newer, in warranty'"></p></div>
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-4"><p class="text-xs text-slate-400 uppercase tracking-wider mb-1">Acceptable</p><p class="text-2xl font-heading text-white" x-text="fmt(lapTop().acceptable)"></p>
+        <p class="text-xs text-slate-500 mt-1" x-text="lapPct(lapTop().acceptable, lapTop().total) + '% · 10th-gen or newer, 8 GB+'"></p></div>
+      <div class="bg-rose-500/10 border border-rose-500/20 rounded-2xl p-4"><p class="text-xs text-rose-300 uppercase tracking-wider mb-1">Old / low spec</p><p class="text-2xl font-heading text-white" x-text="fmt(lapTop().old)"></p>
+        <p class="text-xs text-rose-200/80 mt-1" x-text="lapPct(lapTop().old, lapTop().total) + '% · candidates for replacement'"></p></div>
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-4"><p class="text-xs text-slate-400 uppercase tracking-wider mb-1">Ready to issue now</p><p class="text-2xl font-heading text-white" x-text="fmt(lapTop().plannable)"></p><p class="text-xs text-slate-500 mt-1">in stock, usable, in warranty</p></div>
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-4"><p class="text-xs text-slate-400 uppercase tracking-wider mb-1">Not issuable</p><p class="text-2xl font-heading text-white" x-text="fmt(lapTop().not_issuable)"></p><p class="text-xs text-slate-500 mt-1">in stock but reserved, faulty, returned or low spec</p></div>
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-4"><p class="text-xs text-slate-400 uppercase tracking-wider mb-1">Warranty ends within 90 days</p><p class="text-2xl font-heading text-white" x-text="fmt(lapTop().expiring_90)"></p><p class="text-xs text-slate-500 mt-1">of the usable stock</p></div>
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-4"><p class="text-xs text-slate-400 uppercase tracking-wider mb-1">Out of warranty</p><p class="text-2xl font-heading text-white" x-text="fmt(lapTop().out_of_warranty)"></p><p class="text-xs text-slate-500 mt-1">or no warranty date recorded</p></div>
+    </div>
+
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0" x-show="lap.loaded">
+      <h2 class="text-lg font-semibold text-white mb-1">Laptops and quality by location</h2>
+      <p class="text-xs text-slate-400 mb-3">Quality counts cover the whole selection (in stock and with employees unless you filter). Where a laptop is: its stock site while in stock, its asset location once issued.</p>
+      <div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Location</th><th class="pr-3 text-right">Total</th><th class="pr-3 text-right">In stock</th><th class="pr-3 text-right">With employees</th>
+          <th class="pr-3 text-right">Good</th><th class="pr-3 text-right">Acceptable</th><th class="pr-3 text-right">Old</th><th class="pr-3 min-w-[10rem]">Quality mix</th><th class="pr-3 text-right">Ready to issue</th><th class="text-right">Not issuable</th></tr></thead>
+        <tbody><template x-for="r in lapGroup('city')" :key="r.name"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+          <td class="py-1.5 pr-3 text-white" x-text="r.name"></td><td class="pr-3 text-right" x-text="fmt(r.total)"></td><td class="pr-3 text-right" x-text="fmt(r.stock)"></td><td class="pr-3 text-right" x-text="fmt(r.deployed)"></td>
+          <td class="pr-3 text-right text-emerald-300" x-text="fmt(r.good)"></td><td class="pr-3 text-right" x-text="fmt(r.acceptable)"></td><td class="pr-3 text-right text-rose-300" x-text="fmt(r.old)"></td>
+          <td class="pr-3"><div class="flex h-2.5 w-40 rounded-full overflow-hidden bg-white/10" :title="r.good + ' good, ' + r.acceptable + ' acceptable, ' + r.old + ' old'">
+            <span class="bg-emerald-500" :style="'width:' + qBar(r, 'good') + '%'"></span><span class="bg-amber-400" :style="'width:' + qBar(r, 'acceptable') + '%'"></span><span class="bg-rose-500" :style="'width:' + qBar(r, 'old') + '%'"></span></div></td>
+          <td class="pr-3 text-right text-white" x-text="fmt(r.plannable)"></td><td class="text-right" x-text="fmt(r.not_issuable)"></td></tr></template>
+          <tr x-show="!lapGroup('city').length"><td colspan="10" class="py-3 text-slate-500">Nothing matches these filters.</td></tr></tbody></table></div>
+    </div>
+
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0" x-show="lap.loaded">
+      <h2 class="text-lg font-semibold text-white mb-1">Laptops by model</h2>
+      <p class="text-xs text-slate-400 mb-3">Click a model to filter everything on this tab to it.</p>
+      <div class="overflow-x-auto max-h-[26rem]"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Model</th><th class="pr-3">Type</th><th class="pr-3 text-right">Total</th><th class="pr-3 text-right">In stock</th><th class="pr-3 text-right">With employees</th>
+          <th class="pr-3 text-right">Good</th><th class="pr-3 text-right">Acceptable</th><th class="pr-3 text-right">Old</th><th class="text-right">Ready to issue</th></tr></thead>
+        <tbody><template x-for="r in lapGroup('model')" :key="r.name"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+          <td class="py-1.5 pr-3"><button type="button" @click="lap.model = r.name" class="text-blue-300 hover:underline text-left" x-text="r.name"></button></td><td class="pr-3 text-xs text-slate-400" x-text="r.family"></td>
+          <td class="pr-3 text-right" x-text="fmt(r.total)"></td><td class="pr-3 text-right" x-text="fmt(r.stock)"></td><td class="pr-3 text-right" x-text="fmt(r.deployed)"></td>
+          <td class="pr-3 text-right text-emerald-300" x-text="fmt(r.good)"></td><td class="pr-3 text-right" x-text="fmt(r.acceptable)"></td><td class="pr-3 text-right text-rose-300" x-text="fmt(r.old)"></td>
+          <td class="text-right text-white" x-text="fmt(r.plannable)"></td></tr></template></tbody></table></div>
+    </div>
+
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0" x-show="lap.loaded">
+      <h2 class="text-lg font-semibold text-white mb-1">How many laptops we will need</h2>
+      <p class="text-xs text-slate-400 mb-3">For <b x-text="plan.period && plan.period.label"></b>. Joiners are turned into laptops by designation, and each designation maps to a model type through the allocation rules (for example AVP to MacBook, Consultant to ThinkPad X1 / T14). The safety stock (<span x-text="(lap.data && lap.data.safety_stock_pct) || 0"></span>%) is added on top. Stock counted is in stock, usable and in warranty.</p>
+      <p class="text-sm text-slate-500 mb-3" x-show="!(plan.forecast || []).length">No joiner forecast yet. Enter one on the Forecast tab to see the requirement.</p>
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4 text-sm">
+        <div class="rounded-xl bg-black/20 p-3"><p class="text-xs text-slate-400">Required (joiners)</p><p class="text-xl font-heading text-white" x-text="fmt(lapNeedTotal().required)"></p></div>
+        <div class="rounded-xl bg-black/20 p-3"><p class="text-xs text-slate-400">With safety stock</p><p class="text-xl font-heading text-white" x-text="fmt(lapNeedTotal().need)"></p></div>
+        <div class="rounded-xl bg-black/20 p-3"><p class="text-xs text-slate-400">Ready to issue</p><p class="text-xl font-heading text-white" x-text="fmt(lapNeedTotal().stock)"></p><p class="text-[11px] text-emerald-300" x-text="fmt(lapNeedTotal().good) + ' of them Good quality'"></p></div>
+        <div class="rounded-xl bg-black/20 p-3"><p class="text-xs text-slate-400">Move between locations</p><p class="text-xl font-heading text-white" x-text="fmt(lapNeedTotal().transfer)"></p></div>
+        <div class="rounded-xl p-3" :class="lapNeedTotal().buy ? 'bg-rose-500/10 border border-rose-500/20' : 'bg-emerald-500/10 border border-emerald-500/20'"><p class="text-xs text-slate-400">To buy</p><p class="text-xl font-heading" :class="lapNeedTotal().buy ? 'text-rose-300' : 'text-emerald-300'" x-text="fmt(lapNeedTotal().buy)"></p></div>
+      </div>
+      <div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Model type</th><th class="pr-3">Location</th><th class="pr-3 text-right">Required</th><th class="pr-3 text-right">+ Safety</th><th class="pr-3 text-right">Ready to issue</th><th class="pr-3 text-right">of which Good</th><th class="pr-3 text-right">Surplus / shortfall</th><th>If only Good quality is used</th></tr></thead>
+        <tbody><template x-for="r in lapNeed().rows" :key="r.city + r.family"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+          <td class="py-1.5 pr-3" x-text="r.family"></td><td class="pr-3" x-text="r.city"></td><td class="pr-3 text-right" x-text="fmt(r.required)"></td><td class="pr-3 text-right" x-text="fmt(r.need)"></td>
+          <td class="pr-3 text-right text-white" x-text="fmt(r.plannable)"></td><td class="pr-3 text-right text-emerald-300" x-text="fmt(r.good)"></td>
+          <td class="pr-3 text-right font-medium" :class="r.gap < 0 ? 'text-rose-400' : 'text-emerald-400'" x-text="(r.gap > 0 ? '+' : '') + fmt(r.gap)"></td>
+          <td class="text-xs" :class="r.good_gap < 0 ? 'text-amber-300' : 'text-slate-500'" x-text="r.good_gap < 0 ? 'Short by ' + fmt(-r.good_gap) + ' Good laptops' : 'Covered'"></td></tr></template>
+          <tr x-show="!lapNeed().rows.length"><td colspan="8" class="py-3 text-slate-500">Nothing to plan for this selection.</td></tr></tbody></table></div>
+
+      <h3 class="text-sm font-semibold text-white mt-5 mb-2">What to do, by model type</h3>
+      <div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Model type</th><th class="pr-3 text-right">Need (with safety)</th><th class="pr-3 text-right">Ready to issue</th><th class="pr-3 text-right">Short in some locations</th><th class="pr-3 text-right">Spare in others</th><th class="pr-3 text-right">Move</th><th class="text-right">Buy</th></tr></thead>
+        <tbody><template x-for="f in lapNeed().families" :key="f.family"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+          <td class="py-1.5 pr-3" x-text="f.family"></td><td class="pr-3 text-right" x-text="fmt(f.need)"></td><td class="pr-3 text-right" x-text="fmt(f.plannable)"></td>
+          <td class="pr-3 text-right text-rose-300" x-text="fmt(f.short)"></td><td class="pr-3 text-right text-emerald-300" x-text="fmt(f.spare)"></td><td class="pr-3 text-right" x-text="fmt(f.transfer)"></td>
+          <td class="text-right font-semibold" :class="f.buy ? 'text-rose-400' : 'text-emerald-400'" x-text="fmt(f.buy)"></td></tr></template></tbody></table></div>
+      <p class="text-xs text-slate-500 mt-2">This view plans by model type. The Recommendations tab plans by premium and standard laptops and also prices purchases and sets order-by dates, so totals can differ slightly.</p>
+    </div>
+  </section>
+
+  <!-- ===================== ALERTS & TIMELINE ===================== -->
+  <section x-show="tab === 'alerts'" x-cloak class="space-y-4">
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
+      <div class="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4"><p class="text-xs uppercase tracking-wider text-rose-300">Critical</p><p class="text-2xl font-heading text-white" x-text="alertCount('critical')"></p></div>
+      <div class="rounded-2xl border border-orange-500/30 bg-orange-500/10 p-4"><p class="text-xs uppercase tracking-wider text-orange-300">Order soon</p><p class="text-2xl font-heading text-white" x-text="alertCount('high')"></p></div>
+      <div class="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4"><p class="text-xs uppercase tracking-wider text-amber-300">Watch</p><p class="text-2xl font-heading text-white" x-text="alertCount('medium')"></p></div>
+      <div class="rounded-2xl border border-white/10 bg-white/5 p-4"><p class="text-xs uppercase tracking-wider text-slate-400">Info</p><p class="text-2xl font-heading text-white" x-text="alertCount('low')"></p></div>
+    </div>
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <h2 class="text-lg font-semibold text-white mb-3">Alerts</h2>
+      <p class="text-sm text-emerald-300" x-show="loaded && !alerts().length">No alerts: stock covers the plan.</p>
+      <div class="space-y-2">
+        <template x-for="(a, i) in alerts()" :key="a.title + i">
+          <div class="rounded-xl border p-3 flex gap-3 items-start" :class="sevBox(a.sev)">
+            <i :data-lucide="a.icon" class="w-4 h-4 mt-0.5 shrink-0"></i>
+            <div class="min-w-0"><p class="text-sm font-medium break-words" x-text="a.title"></p><p class="text-xs opacity-80 mt-0.5 break-words" x-text="a.detail"></p></div>
+          </div>
+        </template>
+      </div>
+    </div>
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <h2 class="text-lg font-semibold text-white mb-1">Procurement timeline</h2>
+      <p class="text-xs text-slate-400 mb-3">Each bar runs from the order-by date to the month the stock is needed. Red marks orders that should already have been placed.</p>
+      <p class="text-sm text-slate-500" x-show="loaded && !timeline().rows.length">No purchases are needed for this selection.</p>
+      <div class="overflow-x-auto" x-show="timeline().rows.length">
+        <div class="min-w-[44rem]">
+          <div class="relative h-6 ml-56 border-b border-white/10 text-[10px] text-slate-500">
+            <template x-for="t in timeline().ticks" :key="t.label"><span class="absolute -translate-x-1/2" :style="'left:' + t.left + '%'" x-text="t.label"></span></template>
+          </div>
+          <template x-for="(r, i) in timeline().rows" :key="i">
+            <div class="flex items-center border-b border-white/5 py-1.5">
+              <div class="w-56 shrink-0 pr-3 min-w-0"><p class="text-xs text-slate-200 truncate" x-text="r.qty + ' × ' + r.label"></p><p class="text-[11px] text-slate-500 truncate" x-text="r.city + ' · order by ' + r.order_by + ' · need ' + r.need"></p></div>
+              <div class="relative flex-1 h-5">
+                <span class="absolute top-0 h-0.5 bg-sky-400/50" x-show="false"></span>
+                <span class="absolute top-1 h-3 rounded-full" :class="r.urgent ? 'bg-rose-500' : 'bg-blue-500'" :style="'left:' + r.left + '%; width:' + r.width + '%'"></span>
+              </div>
+            </div>
+          </template>
+          <div class="relative h-0 ml-56"><span class="absolute -top-px bottom-0 w-px bg-emerald-400/70" :style="'left:' + timeline().today + '%'"></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== BUDGET & SCENARIOS ===================== -->
+  <section x-show="tab === 'budget'" x-cloak class="space-y-4">
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <div class="flex flex-wrap items-end justify-between gap-3 mb-3">
+        <div><h2 class="text-lg font-semibold text-white">Budget view</h2>
+          <p class="text-xs text-slate-400">Cash out by month: purchases land in the order-by month, transfers when needed. Budgets are shared with everyone who can open this page.</p></div>
+        <label class="flex flex-col text-xs text-slate-400">Monthly budget (INR)
+          <input type="number" min="0" step="any" x-model="bud.monthly" @change="saveBudget()" :disabled="!<%= canEdit ? 'true' : 'false' %>" placeholder="optional" class="mt-1 rounded-xl px-3 py-2 w-48"></label>
+      </div>
+      <p class="text-sm text-slate-500" x-show="loaded && !budgetRows().length">No priced purchases or transfers in this plan.</p>
+      <div x-show="budgetRows().length" class="space-y-4">
+        <div id="planBudgetChart"></div>
+        <div class="overflow-x-auto"><table class="w-full text-sm">
+          <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Month</th><th class="pr-3 text-right">Purchases</th><th class="pr-3 text-right">Transfers</th><th class="pr-3 text-right">Total</th><th class="pr-3 text-right">Cumulative</th><th class="text-right" x-show="Number(bud.monthly)">Vs budget</th></tr></thead>
+          <tbody><template x-for="r in budgetRows()" :key="r.key"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+            <td class="py-1.5 pr-3" x-text="r.label"></td><td class="pr-3 text-right" x-text="inr(r.purchase)"></td><td class="pr-3 text-right" x-text="inr(r.transfer)"></td>
+            <td class="pr-3 text-right text-white" x-text="inr(r.total)"></td><td class="pr-3 text-right" x-text="inr(r.cum)"></td>
+            <td class="text-right" x-show="Number(bud.monthly)" :class="r.variance < 0 ? 'text-rose-400' : 'text-emerald-400'" x-text="r.variance == null ? '' : (r.variance < 0 ? 'Over by ' + inr(-r.variance) : inr(r.variance) + ' left')"></td></tr></template></tbody></table></div>
+        <div>
+          <h3 class="text-sm font-semibold text-white mb-1">Budget per location</h3>
+          <p class="text-xs text-slate-400 mb-2">A monthly figure per location. The period budget is that figure times the <span x-text="(plan.months || []).length || 1"></span> plan month(s). Budgets are shared with everyone who can open this page.</p>
+          <div class="overflow-x-auto"><table class="w-full text-sm">
+            <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Location</th><th class="pr-3">Monthly budget (INR)</th><th class="pr-3 text-right">Period budget</th><th class="pr-3 text-right">Purchase spend</th><th class="text-right">Variance</th></tr></thead>
+            <tbody><template x-for="r in cityBudgetRows()" :key="r.city"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+              <td class="py-1.5 pr-3" x-text="r.city"></td>
+              <td class="pr-3"><input type="number" min="0" step="any" x-model="bud.per_city[r.city]" @change="saveBudget()" :disabled="!<%= canEdit ? 'true' : 'false' %>" placeholder="optional" class="rounded-lg px-2 py-1 w-36"></td>
+              <td class="pr-3 text-right" x-text="r.period_budget == null ? '—' : inr(r.period_budget)"></td><td class="pr-3 text-right text-white" x-text="inr(r.spend)"></td>
+              <td class="text-right" :class="r.variance == null ? 'text-slate-500' : r.variance < 0 ? 'text-rose-400' : 'text-emerald-400'" x-text="r.variance == null ? '—' : (r.variance < 0 ? 'Over by ' + inr(-r.variance) : inr(r.variance) + ' left')"></td></tr></template></tbody></table></div>
+          <div class="overflow-x-auto mt-4" x-show="cityMonthGrid().months.length"><table class="w-full text-sm">
+            <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Spend by order month</th><template x-for="m in cityMonthGrid().months" :key="m"><th class="pr-3 text-right" x-text="m"></th></template></tr></thead>
+            <tbody><template x-for="r in cityMonthGrid().rows" :key="r.city"><tr class="border-t border-white/5 whitespace-nowrap"><td class="py-1.5 pr-3 text-slate-300" x-text="r.city"></td>
+              <template x-for="(c, i) in r.cells" :key="i"><td class="pr-3 text-right" :class="c.over ? 'text-rose-400 font-medium' : 'text-slate-300'" x-text="c.v ? inr(c.v) : '—'"></td></template></tr></template></tbody></table>
+            <p class="text-xs text-slate-500 mt-1">Red = more than that location's monthly budget.</p></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <h2 class="text-lg font-semibold text-white mb-1">Scenario comparison</h2>
+      <p class="text-xs text-slate-400 mb-3">Try a different hiring level, safety stock or lead time and compare it with the current plan. Nothing is saved or changed.</p>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 text-sm mb-3">
+        <label class="flex flex-col text-xs text-slate-400">Hiring vs forecast (%)<input type="number" min="0" max="500" x-model.number="sc.headcount_pct" class="mt-1 rounded-xl px-3 py-2"></label>
+        <label class="flex flex-col text-xs text-slate-400">Safety stock (%)<input type="number" min="0" max="200" x-model="sc.safety_stock_pct" :placeholder="'now ' + (cfg.safety_stock_pct != null ? cfg.safety_stock_pct : '')" class="mt-1 rounded-xl px-3 py-2"></label>
+        <label class="flex flex-col text-xs text-slate-400">Lead time (days)<input type="number" min="0" max="365" x-model="sc.lead_time_days" :placeholder="'now ' + (cfg.lead_time_days != null ? cfg.lead_time_days : '')" class="mt-1 rounded-xl px-3 py-2"></label>
+      </div>
+      <div class="flex flex-wrap gap-2 mb-4">
+        <button @click="runScenario()" :disabled="sc.busy" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium">Compare</button>
+        <button @click="sc.headcount_pct = 120; runScenario()" class="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200">Hire 20% more</button>
+        <button @click="sc.headcount_pct = 80; runScenario()" class="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200">Hire 20% fewer</button>
+        <button @click="sc.headcount_pct = 100; sc.safety_stock_pct = ''; sc.lead_time_days = ''; sc.res = null" class="px-3 py-2 rounded-xl text-sm text-slate-400 hover:underline">Reset</button>
+      </div>
+      <div class="overflow-x-auto" x-show="sc.res" x-cloak><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Measure</th><th class="pr-3 text-right">Current plan</th><th class="pr-3 text-right">Scenario</th><th class="text-right">Change</th></tr></thead>
+        <tbody><template x-for="r in scRows()" :key="r.label"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+          <td class="py-1.5 pr-3" x-text="r.label"></td><td class="pr-3 text-right" x-text="r.base"></td><td class="pr-3 text-right text-white" x-text="r.scen"></td>
+          <td class="text-right" :class="r.delta === 0 ? 'text-slate-500' : r.worse ? 'text-rose-400' : 'text-emerald-400'" x-text="r.delta === 0 ? '—' : r.deltaText"></td></tr></template></tbody></table></div>
+    </div>
+  </section>
+
+  <!-- ===================== HISTORY ===================== -->
+  <section x-show="tab === 'history'" x-cloak class="space-y-4">
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <div class="flex flex-wrap items-end justify-between gap-3 mb-3">
+        <div><h2 class="text-lg font-semibold text-white">Plan snapshots</h2>
+          <p class="text-xs text-slate-400">The plan is saved automatically once a month (Settings &rarr; Automations). Save one yourself before changing the forecast or assumptions.</p></div>
+        <% if (canEdit) { %>
+        <div class="flex gap-2"><input type="text" maxlength="120" x-model="snaps.label" placeholder="Label (optional)" class="rounded-xl px-3 py-2 text-sm w-48">
+          <button @click="saveSnap()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium">Save snapshot</button></div>
+        <% } %>
+      </div>
+      <p class="text-sm text-slate-500" x-show="snaps.loaded && !snaps.rows.length">No snapshots yet.</p>
+      <div class="overflow-x-auto" x-show="snaps.rows.length"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Saved</th><th class="pr-3">Type</th><th class="pr-3">Period</th><th class="pr-3 text-right">Joiners</th><th class="pr-3 text-right">To purchase</th><th class="pr-3 text-right">Cost</th><th></th></tr></thead>
+        <tbody><template x-for="r in snaps.rows" :key="r.id"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+          <td class="py-1.5 pr-3" x-text="snapTitle(r)"></td><td class="pr-3" x-text="r.kind === 'auto' ? 'Monthly' : 'Manual'"></td><td class="pr-3" x-text="r.period_label"></td>
+          <td class="pr-3 text-right" x-text="fmt(r.joiners)"></td><td class="pr-3 text-right" x-text="fmt(r.purchase_units)"></td><td class="pr-3 text-right" x-text="inr(Number(r.purchase_cost))"></td>
+          <td class="text-right"><% if (canEdit) { %><button @click="delSnap(r.id)" class="text-xs text-slate-500 hover:text-rose-400">Delete</button><% } %></td></tr></template></tbody></table></div>
+    </div>
+
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <h2 class="text-lg font-semibold text-white mb-1">Compare</h2>
+      <p class="text-xs text-slate-400 mb-3">See what changed between a snapshot and another snapshot, or the plan as it is right now.</p>
+      <div class="flex flex-wrap items-end gap-3 mb-4 text-sm">
+        <label class="flex flex-col text-xs text-slate-400">From<select x-model="snaps.from" class="mt-1 rounded-xl px-3 py-2 min-w-[14rem]">
+          <option value="">Pick a snapshot</option><template x-for="r in snaps.rows" :key="r.id"><option :value="String(r.id)" x-text="snapTitle(r)"></option></template></select></label>
+        <label class="flex flex-col text-xs text-slate-400">To<select x-model="snaps.to" class="mt-1 rounded-xl px-3 py-2 min-w-[14rem]">
+          <option value="current">Current plan</option><template x-for="r in snaps.rows" :key="r.id"><option :value="String(r.id)" x-text="snapTitle(r)"></option></template></select></label>
+        <button @click="compareSnaps()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium">Compare</button>
+      </div>
+      <div x-show="snaps.res" x-cloak class="space-y-4">
+        <p class="text-sm text-slate-300"><b x-text="snaps.res && snaps.res.from.title"></b> &rarr; <b x-text="snaps.res && snaps.res.to.title"></b></p>
+        <div class="overflow-x-auto"><table class="w-full text-sm">
+          <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Measure</th><th class="pr-3 text-right">From</th><th class="pr-3 text-right">To</th><th class="text-right">Change</th></tr></thead>
+          <tbody><template x-for="m in (snaps.res ? snaps.res.metrics : [])" :key="m.key"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+            <td class="py-1.5 pr-3" x-text="m.label"></td><td class="pr-3 text-right" x-text="metricText(m, m.from)"></td><td class="pr-3 text-right text-white" x-text="metricText(m, m.to)"></td>
+            <td class="text-right" :class="deltaClass(m)" x-text="m.delta === 0 ? '—' : (m.delta > 0 ? '+' : '') + metricText(m, m.delta)"></td></tr></template></tbody></table></div>
+        <div>
+          <h3 class="text-sm font-semibold text-white mb-2">Purchases that changed</h3>
+          <p class="text-sm text-slate-500" x-show="snaps.res && !snaps.res.changes.length">No purchase changed between these two.</p>
+          <div class="overflow-x-auto" x-show="snaps.res && snaps.res.changes.length"><table class="w-full text-sm">
+            <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Location</th><th class="pr-3">Asset type</th><th class="pr-3 text-right">From</th><th class="pr-3 text-right">To</th><th class="pr-3 text-right">Cost change</th><th></th></tr></thead>
+            <tbody><template x-for="c in (snaps.res ? snaps.res.changes : [])" :key="c.city + c.label"><tr class="border-t border-white/5 text-slate-300 whitespace-nowrap">
+              <td class="py-1.5 pr-3" x-text="c.city"></td><td class="pr-3" x-text="c.label"></td><td class="pr-3 text-right" x-text="fmt(c.from)"></td><td class="pr-3 text-right text-white" x-text="fmt(c.to)"></td>
+              <td class="pr-3 text-right" :class="c.cost_delta > 0 ? 'text-rose-400' : c.cost_delta < 0 ? 'text-emerald-400' : 'text-slate-500'" x-text="c.cost_delta ? (c.cost_delta > 0 ? '+' : '') + inr(c.cost_delta) : '—'"></td>
+              <td><span x-show="c.urgent_now" class="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-[10px]">urgent</span></td></tr></template></tbody></table></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== FORECAST (input) ===================== -->
+  <section x-show="tab === 'forecast'" x-cloak class="space-y-4">
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+        <h2 class="text-lg font-semibold text-white">Projected joiners (staffing forecast)</h2>
+        <span class="px-2 py-0.5 rounded-full border text-[10px]" :class="kindClass('input')">Forecast input</span>
+      </div>
+      <p class="text-sm text-slate-400 mb-3">As provided by the staffing team &mdash; indicative and subject to change. Saved months replace what was stored for the same months.</p>
+      <div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-4">Joining in</th>
+          <template x-for="c in pivot().cities" :key="c"><th class="pr-4 text-right" x-text="c"></th></template><th class="text-right">Total</th></tr></thead>
+        <tbody>
+          <template x-for="r in pivot().rows" :key="r.month">
+            <tr class="border-t border-white/5 text-slate-300"><td class="py-2 pr-4 font-medium" x-text="monthName(r.month)"></td>
+              <template x-for="c in pivot().cities" :key="c"><td class="pr-4 text-right" x-text="r.byCity[c] ? fmt(r.byCity[c]) : '—'"></td></template>
+              <td class="text-right font-medium text-white" x-text="fmt(r.total)"></td></tr>
+          </template>
+          <tr x-show="!pivot().rows.length"><td class="py-3 text-slate-500" colspan="9">No forecast entered.</td></tr>
+        </tbody></table></div>
+    </div>
+
+    <% if (canEdit) { %>
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 space-y-4 min-w-0">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="text-lg font-semibold text-white">Edit forecast</h2>
+        <div class="flex flex-wrap items-center gap-2">
+          <label class="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200 cursor-pointer">
+            <i data-lucide="upload" class="w-4 h-4"></i> Upload Excel / CSV
+            <input type="file" accept=".xlsx,.csv" class="hidden" @change="uploadForecast($event)">
+          </label>
+          <button @click="addRow()" class="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200">Add row</button>
+          <button @click="loadEditor()" class="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200">Discard changes</button>
+          <button @click="saveForecast()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm text-white font-medium">Save forecast</button>
+        </div>
+      </div>
+      <p class="text-xs text-slate-400">Upload layouts: the e-mail table (<i>Joining in | Mumbai | Pune | &hellip;</i>, one row per month) or columns <i>Month, Location, Designation (optional), Joiners</i>. An upload only fills this editor &mdash; review, then Save. Months like "Nov" mean the next November.</p>
+      <div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Month</th><th class="pr-3">Location</th><th class="pr-3">Designation (optional)</th><th class="pr-3">Joiners</th><th></th></tr></thead>
+        <tbody>
+          <template x-for="(r, ix) in editor" :key="r._k">
+            <tr class="border-t border-white/5">
+              <td class="py-1.5 pr-3"><input type="month" x-model="r.month" class="rounded-lg px-2 py-1.5 w-40"></td>
+              <td class="pr-3"><input type="text" x-model="r.city" list="plCities" class="rounded-lg px-2 py-1.5 w-40" placeholder="e.g. Pune"></td>
+              <td class="pr-3"><input type="text" x-model="r.designation" list="plDesignations" class="rounded-lg px-2 py-1.5 w-48" placeholder="All"></td>
+              <td class="pr-3"><input type="number" min="0" step="1" x-model.number="r.headcount" class="rounded-lg px-2 py-1.5 w-24 text-right"></td>
+              <td><button @click="editor.splice(ix, 1)" class="text-slate-500 hover:text-rose-400" title="Remove row"><i data-lucide="x" class="w-4 h-4"></i></button></td>
+            </tr>
+          </template>
+        </tbody></table></div>
+      <datalist id="plCities"><template x-for="c in Object.keys(cfg.cities || {})" :key="c"><option :value="c"></option></template></datalist>
+      <datalist id="plDesignations"><% designations.forEach(function(d) { %><option value="<%= d %>"></option><% }) %></datalist>
+      <p class="text-xs text-slate-500">Designations decide the laptop class (Senior Director / AVP rules draw on premium MacBook / X1 stock); quantities come from the allocation pattern.</p>
+    </div>
+    <% } else { %>
+    <p class="text-sm text-slate-400">You can view the forecast. Changing it needs the <i>assets.checkout</i> permission.</p>
+    <% } %>
+  </section>
+
+  <!-- ===================== ASSUMPTIONS ===================== -->
+  <section x-show="tab === 'assumptions'" x-cloak class="space-y-4">
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+      <h2 class="text-lg font-semibold text-white mb-2">How the prediction works</h2>
+      <ol class="list-decimal pl-5 text-sm text-slate-300 space-y-1.5">
+        <li><b>Input</b> &mdash; projected joiners per month and location (Forecast tab), as given by the staffing team.</li>
+        <li><b>Plan period</b> &mdash; the next <span x-text="cfg.horizon_months"></span> forecast months, or one quarter you pick (Q1&ndash;Q4). For a later quarter, the stock at its start is today's usable stock minus the predicted demand of the forecast months before it.</li>
+        <li><b>Allocation pattern</b> &mdash; for each asset type, the share of employees in the Hardware register who hold one today, per city (organisation-wide when a city has fewer than <span x-text="cfg.min_city_sample"></span> holders), or a fixed rule you set below.</li>
+        <li><b>Predicted demand</b> = joiners &times; assets per joiner, rounded per month, location and asset type.</li>
+        <li><b>Actual availability</b> &mdash; units in stock at the city's sites (stock site from the register's Machine Name) that are fit to hand out: <b>still under warranty</b>, not reserved for a client/project, no fault noted, laptops not old / low spec. Desktops are not planned.</li>
+        <li><b>Gap</b> = stock &minus; demand &minus; safety stock. Cities with spare stock (after their own demand and safety stock) feed short cities first; only what is left is suggested for purchase, ordered one lead time before the month stock runs out.</li>
+        <li><b>Cost</b> &mdash; median purchase price (register <i>Amount</i>) of the same asset type over the last <span x-text="cfg.price_lookback_months"></span> months, unless you set a unit cost.</li>
+      </ol>
+    </div>
+
+    <div class="grid lg:grid-cols-2 gap-4">
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+        <h2 class="text-lg font-semibold text-white mb-3">Data &amp; assumptions used in this plan</h2>
+        <dl class="text-sm divide-y divide-white/5">
+          <template x-for="a in (plan.assumptions || [])" :key="a.label">
+            <div class="py-2 grid grid-cols-1 sm:grid-cols-3 gap-1 sm:gap-3"><dt class="text-slate-400 break-words" x-text="a.label"></dt>
+              <dd class="sm:col-span-2 text-slate-300 break-words min-w-0"><span class="px-1.5 py-0.5 mr-1 rounded-full border text-[10px]" :class="kindClass(a.kind)" x-text="kindLabel(a.kind)"></span><span x-text="a.value"></span></dd></div>
+          </template>
+        </dl>
+      </div>
+      <div class="bg-white/5 border border-white/5 rounded-2xl p-5 min-w-0">
+        <h2 class="text-lg font-semibold text-white mb-3">Assets per joiner (learned from the register)</h2>
+        <div class="overflow-auto max-h-[28rem]"><table class="w-full text-sm">
+          <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Asset type</th><th class="pr-3">Location</th><th class="pr-3 text-right">Per joiner</th><th>Basis</th></tr></thead>
+          <tbody><template x-for="r in (plan.rates || [])" :key="r.category + r.city">
+            <tr class="border-t border-white/5 text-slate-300 align-top"><td class="py-1.5 pr-3" x-text="r.category"></td><td class="pr-3" x-text="r.city"></td>
+              <td class="pr-3 text-right" x-text="r.rate"></td><td class="text-xs text-slate-400" x-text="r.basis"></td></tr>
+          </template>
+          <tr x-show="loaded && !(plan.rates || []).length"><td colspan="4" class="py-2 text-slate-500">Enter a forecast to see the rates used.</td></tr></tbody></table></div>
+      </div>
+    </div>
+
+    <% if (canEdit) { %>
+    <div class="bg-white/5 border border-white/5 rounded-2xl p-5 space-y-5 min-w-0">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="text-lg font-semibold text-white">Change assumptions</h2>
+        <div class="flex gap-2">
+          <button @click="resetConfig()" class="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-200">Reset to defaults</button>
+          <button @click="saveConfig()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-sm text-white font-medium">Save &amp; recalculate</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+        <template x-for="fld in numberFields" :key="fld.k">
+          <label class="flex flex-col justify-end min-w-0"><span class="text-xs text-slate-400" x-text="fld.l"></span>
+            <input type="number" :min="fld.min" :max="fld.max" step="any" x-model.number="edit[fld.k]" class="mt-1 w-full rounded-xl px-3 py-2"></label>
+        </template>
+      </div>
+      <label class="flex flex-col gap-1 text-sm max-w-xs"><span class="text-xs text-slate-400">Quarters (Q1 starts in)</span>
+        <select x-model.number="edit.fy_start_month" class="rounded-xl px-3 py-2">
+          <template x-for="(m, ix) in MONTH_NAMES" :key="ix"><option :value="ix + 1" :selected="ix + 1 === edit.fy_start_month" x-text="m + (ix === 0 ? ' — calendar quarters' : ix === 3 ? ' — April–March financial year' : '')"></option></template>
+        </select></label>
+      <div class="flex flex-wrap gap-6 text-sm text-slate-300">
+        <label class="inline-flex items-center gap-2"><input type="checkbox" x-model="edit.premium_for_standard"> Premium laptops (MacBook / X1) may go to any designation</label>
+        <label class="inline-flex items-center gap-2"><input type="checkbox" x-model="edit.reserve_joinee_drafts"> Laptops drafted for current joinees are not free</label>
+      </div>
+
+      <div>
+        <h3 class="text-sm font-semibold text-white mb-2">Locations &rarr; stock sites</h3>
+        <p class="text-xs text-slate-400 mb-2">Stock sites come from the register's Machine Name stock codes. Known sites with stock: <span x-text="SITES.join(', ')"></span>.</p>
+        <div class="space-y-2">
+          <template x-for="(c, ix) in edit.cities" :key="c._k">
+            <div class="flex flex-wrap gap-2 items-center">
+              <input type="text" x-model="c.name" class="rounded-lg px-2 py-1.5 w-40" placeholder="Location">
+              <input type="text" x-model="c.sites" class="rounded-lg px-2 py-1.5 flex-1 min-w-0 sm:min-w-[16rem]" placeholder="Sites, comma separated">
+              <button @click="edit.cities.splice(ix, 1)" class="text-slate-500 hover:text-rose-400"><i data-lucide="x" class="w-4 h-4"></i></button>
+            </div>
+          </template>
+          <button @click="edit.cities.push({ _k: Math.random(), name: '', sites: '' })" class="text-sm text-blue-400 hover:underline">+ Add location</button>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="text-sm font-semibold text-white mb-2">Allocation rules per asset type</h3>
+        <div class="overflow-x-auto"><table class="w-full text-sm">
+          <thead><tr class="text-left text-xs text-slate-400 uppercase whitespace-nowrap"><th class="py-2 pr-3">Asset type</th><th class="pr-3">Plan it</th><th class="pr-3">Assets per joiner from</th><th class="pr-3">Fixed per joiner</th><th>Unit cost override (INR)</th></tr></thead>
+          <tbody><template x-for="t in edit.types" :key="t.category">
+            <tr class="border-t border-white/5 text-slate-300">
+              <td class="py-1.5 pr-3" x-text="t.category"></td>
+              <td class="pr-3"><input type="checkbox" x-model="t.enabled"></td>
+              <td class="pr-3"><select x-model="t.mode" class="rounded-lg px-2 py-1.5"><option value="historical">History (register)</option><option value="fixed">Fixed rule</option></select></td>
+              <td class="pr-3"><input type="number" min="0" max="10" step="0.01" x-model.number="t.per_joiner" class="rounded-lg px-2 py-1.5 w-24" :disabled="t.mode !== 'fixed'"></td>
+              <td><input type="number" min="0" step="1" x-model.number="t.cost" class="rounded-lg px-2 py-1.5 w-36" placeholder="register median"></td>
+            </tr>
+          </template></tbody></table></div>
+        <p class="text-xs text-slate-500 mt-2">Laptop cost override applies to both standard and premium laptops; leave blank to use the register's median purchase price.</p>
+      </div>
+    </div>
+    <% } %>
+  </section>
+
+<%- await include('./_laptops') %>
+</div>
+
+<script>
+function planner() {
+  var BASE = <%- safeJson(hams_url('/planning/api/')) %>;
+  var CSRF = <%- safeJson(csrf_token) %>;
+  var CATEGORIES = <%- safeJson(categories) %>;
+  var SITES = <%- safeJson(sites) %>;
+  var CAN_EDIT = <%- safeJson(!!canEdit) %>;
+  var EXPORT = <%- safeJson(hams_url('/planning/export')) %>;
+  var CITY_COLORS = ['#3b82f6', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#14b8a6', '#ef4444', '#6366f1', '#84cc16', '#f97316'];
+  return {
+    SITES: SITES, EXPORT: EXPORT, quarter: null, qYear: null,
+    MONTH_NAMES: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
+    tabs: [{ id: 'dashboard', label: 'Dashboard' }, { id: 'laptops', label: 'Laptop Inventory & Need' }, { id: 'laptop-predictions', label: 'Laptop Predictions' }, { id: 'stock', label: 'Demand vs Stock' }, { id: 'recs', label: 'Recommendations' }, { id: 'alerts', label: 'Alerts & Timeline' }, { id: 'budget', label: 'Budget & Scenarios' }, { id: 'history', label: 'History' },
+           { id: 'forecast', label: 'Forecast' }, { id: 'assumptions', label: 'Assumptions' }],
+    tab: 'dashboard', busy: '', error: '', notice: '', loaded: false,
+    plan: {}, cfg: {}, f: { city: [], month: [], category: [], designation: [] }, editor: [], editorMonths: [], edit: { cities: [], types: [] },
+    charts: {}, insightType: [],
+    lap: { loaded: false, data: null, city: [], family: [], model: '', scope: 'all' },
+    bud: { monthly: '', per_city: {}, loaded: false },
+    snaps: { rows: [], from: '', to: 'current', label: '', res: null, loaded: false }, sc: { headcount_pct: 100, safety_stock_pct: '', lead_time_days: '', busy: false, res: null },
+    insightTypes: [{ v: 'purchase', l: 'Purchases' }, { v: 'transfer', l: 'Transfers' }, { v: 'understock', l: 'Understock risk' }, { v: 'overstock', l: 'Overstock risk' },
+                   { v: 'savings', l: 'Cost savings' }, { v: 'stock_quality', l: 'Stock quality' }, { v: 'summary', l: 'Summary' }, { v: 'data', l: 'Data' }],
+    numberFields: [
+      { k: 'horizon_months', l: 'Plan horizon (months)', min: 1, max: 12 }, { k: 'safety_stock_pct', l: 'Safety stock (%)', min: 0, max: 200 },
+      { k: 'lead_time_days', l: 'Purchase lead time (days)', min: 0, max: 365 }, { k: 'overstock_months', l: 'Overstock above (months of cover)', min: 1, max: 120 },
+      { k: 'min_transfer_units', l: 'Smallest transfer (units)', min: 1, max: 10000 }, { k: 'transfer_cost_per_unit', l: 'Transfer cost per unit (INR)', min: 0, max: 10000000 },
+      { k: 'price_lookback_months', l: 'Price look-back (months)', min: 1, max: 240 }, { k: 'min_city_sample', l: 'Min. holders for a city rate', min: 1, max: 100000 }],
+
+    async api(path, opts, label) {
+      this.error = ''; if (label) this.busy = label;
+      try {
+        var o = Object.assign({ headers: { 'Accept': 'application/json' }, credentials: 'same-origin' }, opts || {});
+        var r = await fetch(BASE + path, o);
+        var j = await r.json().catch(function() { return {}; });
+        if (!r.ok) throw new Error((j.error && j.error.message) || j.message || ('Request failed (' + r.status + ')'));
+        return j;
+      } catch (e) { this.error = e.message; throw e; }
+      finally { if (label) this.busy = ''; }
+    },
+    post(path, body, label) {
+      return this.api(path, { method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ _csrf: CSRF }, body || {})) }, label);
+    },
+    async init() {
+      this.loadBudget();
+      await this.load();
+      this.loadEditor();
+      this.$nextTick(function() { if (window.lucide) window.lucide.createIcons(); });
+    },
+    async load() {
+      try {
+        this.plan = await this.api('plan' + (this.quarter ? '?quarter=' + encodeURIComponent(this.quarter) : ''), {}, 'Analysing stock and forecast…');
+        var ys = this.quarterYears();
+        if (ys.indexOf(this.qYear) < 0) {
+          var cur = (this.plan.quarters || []).find(function(q) { return !q.past; });
+          this.qYear = cur ? cur.year : ys[0];
+        }
+        this.cfg = this.plan.config || {};
+        this.loadEdit();
+        this.loaded = true;
+        this.redraw();
+      } catch (e) {}
+    },
+    // ---------- plan period ----------
+    async setQuarter(key) {
+      if (key === this.quarter) return;
+      this.quarter = key; this.f.month = [];
+      await this.load();
+    },
+    quarterYears() { return [...new Set((this.plan.quarters || []).map(function(q) { return q.year; }))]; },
+    yearLabel(y) { return (this.cfg.fy_start_month || 1) === 1 ? String(y) : 'FY ' + y + '-' + String(y + 1).slice(2); },
+    laterQuarter() { return !!(this.plan.prior_months || []).length; },
+    periodNote() {
+      var p = this.plan.period; if (!p) return '';
+      var months = (this.plan.months || []).map(function(m) { return m.label; }).join(', ');
+      if (p.type !== 'quarter') return 'Showing the next ' + (this.cfg.horizon_months || 3) + ' forecast months' + (months ? ': ' + months : '') + '.';
+      return 'Showing ' + p.label + (months ? ' only: ' + months + '.' : ' — no forecast entered for this quarter.')
+        + (this.laterQuarter() ? ' Stock at the start of the quarter = usable stock today minus the predicted demand of ' + this.monthNames(this.plan.prior_months) + '.' : '');
+    },
+    // ---------- alerts ----------
+    alerts() {
+      var s = this, out = [], sev = { critical: 0, high: 1, medium: 2, low: 3 };
+      var soon = new Date(); soon.setDate(soon.getDate() + 14);
+      (this.plan.purchases || []).forEach(function(b) {
+        if (!b.qty) return;
+        var late = b.urgent, near = !late && b.order_by && new Date(b.order_by) <= soon;
+        if (late || near) out.push({ sev: late ? 'critical' : 'high', icon: 'shopping-cart', city: b.city,
+          title: (late ? 'Order now: ' : 'Order soon: ') + s.fmt(b.qty) + ' × ' + b.label + ' for ' + b.city,
+          detail: (b.stock_runs_out ? 'Stock runs out in ' + s.monthName(b.stock_runs_out) + '. ' : '') + 'Order by ' + b.order_by + (b.cost ? ' · about ' + s.inr(b.cost) : '') + '.' });
+      });
+      (this.plan.positions || []).forEach(function(p) {
+        if (p.status === 'below_buffer') out.push({ sev: 'medium', icon: 'shield-alert', city: p.city, title: p.city + ': ' + p.label + ' is below the safety stock',
+          detail: s.fmt(p.available) + ' usable against ' + s.fmt(p.demand) + ' predicted demand plus ' + s.fmt(p.buffer) + ' safety stock.' });
+        if (p.status === 'overstock') out.push({ sev: 'low', icon: 'package', city: p.city, title: p.city + ': ' + p.label + ' is overstocked',
+          detail: s.fmt(p.surplus_after) + ' spare units' + (p.cover_months != null ? ' (' + p.cover_months + ' months of cover)' : '') + ' could be moved or deferred.' });
+      });
+      (this.plan.warranty_expiring || []).forEach(function(w) {
+        out.push({ sev: w.within_30 ? 'high' : w.within_60 ? 'medium' : 'low', icon: 'shield-off', city: w.city,
+          title: s.fmt(w.within_90) + ' usable ' + w.category + '(s) in ' + w.city + ' lose warranty within 90 days',
+          detail: s.fmt(w.within_30) + ' within 30 days, ' + s.fmt(w.within_60) + ' within 60. First ends ' + w.earliest + '. They stop counting as available stock.' });
+      });
+      var unusable = this.sum(this.plan.unusable || [], 'units');
+      if (unusable) out.push({ sev: 'low', icon: 'ban', city: '', title: s.fmt(unusable) + ' units are in stock but not issuable',
+        detail: 'Out of warranty, reserved, faulty or low spec. See Demand vs Stock for the breakdown.' });
+      return out.sort(function(a, b) { return sev[a.sev] - sev[b.sev]; });
+    },
+    alertCount(sv) { return this.alerts().filter(function(a) { return a.sev === sv; }).length; },
+    sevBox(sv) { return { critical: 'border-rose-500/30 bg-rose-500/10 text-rose-200', high: 'border-orange-500/30 bg-orange-500/10 text-orange-200',
+      medium: 'border-amber-500/30 bg-amber-500/10 text-amber-200', low: 'border-white/10 bg-white/5 text-slate-300' }[sv]; },
+
+    // ---------- procurement timeline ----------
+    timeline() {
+      var s = this, buys = (this.plan.purchases || []).filter(function(b) { return b.qty && b.order_by; });
+      if (!buys.length) return { rows: [], ticks: [] };
+      var DAY = 864e5, t0 = Date.parse(this.plan.today), items = buys.map(function(b) {
+        var need = b.need_month ? Date.parse(b.need_month + '-01') : Date.parse(b.order_by);
+        return { b: b, order: Date.parse(b.order_by), need: need };
+      });
+      var start = Math.min.apply(null, items.map(function(i) { return i.order; }).concat([t0]));
+      var end = Math.max.apply(null, items.map(function(i) { return Math.max(i.need, i.order); }).concat([t0])) + 14 * DAY;
+      var span = Math.max(end - start, DAY), pc = function(t) { return Math.max(0, Math.min(100, (t - start) / span * 100)); };
+      var rows = items.sort(function(a, b) { return a.order - b.order; }).map(function(i) {
+        return { label: i.b.label, city: i.b.city, qty: i.b.qty, order_by: i.b.order_by, urgent: i.b.urgent, need: i.b.need_month ? s.monthName(i.b.need_month) : '—',
+          left: pc(i.order), width: Math.max(1.5, pc(i.need) - pc(i.order)), orderPos: pc(i.order) };
+      });
+      var ticks = [], d = new Date(start); d.setUTCDate(1);
+      while (d.getTime() <= end) { if (d.getTime() >= start) ticks.push({ label: d.toLocaleString('en-GB', { month: 'short', year: '2-digit', timeZone: 'UTC' }), left: pc(d.getTime()) }); d.setUTCMonth(d.getUTCMonth() + 1); }
+      return { rows: rows, ticks: ticks, today: pc(t0) };
+    },
+
+    // ---------- budget ----------
+    async loadBudget() {
+      try {
+        var b = await this.api('budgets');
+        this.bud.monthly = b.monthly == null ? '' : b.monthly; this.bud.per_city = Object.assign({}, b.per_city || {}); this.bud.loaded = true;
+      } catch (e) { this.error = ''; }
+    },
+    async saveBudget() {
+      if (!CAN_EDIT) { this.notice = ''; this.error = 'Changing budgets needs the assets.checkout permission.'; return; }
+      try {
+        var b = await this.post('budgets', { budgets: { monthly: this.bud.monthly, per_city: this.bud.per_city } }, 'Saving budgets…');
+        this.bud.monthly = b.budgets.monthly == null ? '' : b.budgets.monthly; this.bud.per_city = Object.assign({}, b.budgets.per_city);
+        this.notice = 'Budgets saved for everyone.'; this.drawBudget();
+      } catch (e) {}
+    },
+    cityBudgetFor(city) { var v = this.bud.per_city[city]; return v === '' || v == null ? null : Number(v); },
+    // Per location: budget for the plan period (monthly budget x plan months) against purchase spend.
+    cityBudgetRows() {
+      var s = this, months = (this.plan.months || []).length || 1, spend = {};
+      (this.plan.purchases || []).forEach(function(b) { if (b.cost) spend[b.city] = (spend[b.city] || 0) + b.cost; });
+      return (this.plan.cities || []).map(function(c) {
+        var name = c.name || c, mb = s.cityBudgetFor(name), sp = spend[name] || 0, pb = mb == null ? null : mb * months;
+        return { city: name, monthly: mb, period_budget: pb, spend: sp, variance: pb == null ? null : pb - sp };
+      });
+    },
+    // City x order-month spend; a cell is flagged when it exceeds that city's monthly budget.
+    cityMonthGrid() {
+      var s = this, cells = {}, months = {};
+      (this.plan.purchases || []).forEach(function(b) {
+        if (!b.cost) return; var k = (b.order_by || b.need_month || '').slice(0, 7); if (!k) return;
+        months[k] = 1; cells[b.city + '|' + k] = (cells[b.city + '|' + k] || 0) + b.cost; });
+      var ms = Object.keys(months).sort();
+      var rows = this.cityBudgetRows().map(function(r) { return { city: r.city, cells: ms.map(function(m) { var v = cells[r.city + '|' + m] || 0; return { v: v, over: r.monthly != null && v > r.monthly }; }) }; });
+      return { months: ms.map(function(m) { return s.monthName(m); }), rows: rows };
+    },
+    budgetRows() {
+      var s = this, perUnit = this.cfg.transfer_cost_per_unit || 0, map = {}, budget = Number(this.bud.monthly) || 0;
+      var slot = function(k) { return map[k] || (map[k] = { key: k, purchase: 0, transfer: 0 }); };
+      (this.plan.purchases || []).forEach(function(b) { if (b.cost) slot((b.order_by || b.need_month || '').slice(0, 7)).purchase += b.cost; });
+      (this.plan.transfers || []).forEach(function(t) { if (t.needed_by) slot(String(t.needed_by).slice(0, 7)).transfer += t.qty * perUnit; });
+      var cum = 0;
+      return Object.keys(map).filter(Boolean).sort().map(function(k) {
+        var r = map[k]; r.total = r.purchase + r.transfer; cum += r.total; r.cum = cum; r.label = s.monthName(k);
+        r.budget = budget || null; r.variance = budget ? budget - r.total : null; return r; });
+    },
+    budgetByCity() {
+      var m = {}; (this.plan.purchases || []).forEach(function(b) { if (b.cost) m[b.city] = (m[b.city] || 0) + b.cost; });
+      return Object.keys(m).map(function(c) { return { city: c, cost: m[c] }; }).sort(function(a, b) { return b.cost - a.cost; });
+    },
+    drawBudget() {
+      var rows = this.budgetRows(), budget = Number(this.bud.monthly) || 0; if (!rows.length) return;
+      var series = [{ name: 'Purchases', type: 'column', data: rows.map(function(r) { return Math.round(r.purchase); }) },
+                    { name: 'Transfers', type: 'column', data: rows.map(function(r) { return Math.round(r.transfer); }) }];
+      if (budget) series.push({ name: 'Budget', type: 'line', data: rows.map(function() { return budget; }) });
+      var s = this;
+      this.chart('planBudgetChart', { chart: { type: 'line', height: 300, stacked: true, toolbar: { show: false }, background: 'transparent' }, series: series,
+        xaxis: { categories: rows.map(function(r) { return r.label; }) }, stroke: { width: budget ? [0, 0, 3] : [0, 0] }, colors: ['#3b82f6', '#a855f7', '#f59e0b'],
+        yaxis: { labels: { formatter: function(v) { return s.inr(v); } } }, tooltip: { y: { formatter: function(v) { return s.inr(v); } } } });
+    },
+
+    // ---------- history (snapshots) ----------
+    async loadSnaps() {
+      try {
+        var r = await this.api('snapshots'); this.snaps.rows = r.rows || []; this.snaps.loaded = true;
+        if (!this.snaps.from && this.snaps.rows.length) this.snaps.from = String(this.snaps.rows[0].id);
+      } catch (e) {}
+    },
+    async saveSnap() {
+      try { await this.post('snapshots', { label: this.snaps.label }, 'Saving snapshot…'); this.snaps.label = ''; this.notice = 'Snapshot saved.'; await this.loadSnaps(); } catch (e) {}
+    },
+    async delSnap(id) {
+      try { await this.post('snapshots/' + id + '/delete', {}, 'Deleting…'); if (String(this.snaps.from) === String(id)) this.snaps.from = ''; this.snaps.res = null; await this.loadSnaps(); } catch (e) {}
+    },
+    async compareSnaps() {
+      if (!this.snaps.from) { this.error = 'Save a snapshot first, then pick it to compare.'; return; }
+      try { this.snaps.res = await this.api('compare?from=' + encodeURIComponent(this.snaps.from) + '&to=' + encodeURIComponent(this.snaps.to), {}, 'Comparing…'); } catch (e) {}
+    },
+    snapTitle(r) { return (r.label || (r.kind === 'auto' ? 'Monthly' : 'Saved')) + ' · ' + String(r.created_at).slice(0, 10); },
+    metricText(m, v) { return m.money ? this.inr(v) : this.fmt(v); },
+    deltaClass(m) { return m.delta === 0 ? 'text-slate-500' : (m.key === 'joiners' || m.key === 'available_units' ? (m.delta > 0 ? 'text-emerald-400' : 'text-rose-400') : (m.delta > 0 ? 'text-rose-400' : 'text-emerald-400')); },
+
+    // ---------- laptop inventory & requirement ----------
+    async loadLaptops() {
+      try { this.lap.data = await this.api('laptops', {}, 'Counting laptops…'); this.lap.loaded = true; } catch (e) {}
+    },
+    lapToggle(key, v) { var a = this.lap[key], i = a.indexOf(v); if (i < 0) a.push(v); else a.splice(i, 1); },
+    lapModelFamily() { var d = this.lap.data; if (!d || !this.lap.model) return null; var m = d.models.find(function(x) { return x.model === this.lap.model; }.bind(this)); return m ? m.family : null; },
+    lapRows() {
+      var s = this, d = this.lap.data; if (!d) return [];
+      return d.rows.filter(function(r) {
+        return (!s.lap.city.length || s.lap.city.includes(r.city)) && (!s.lap.family.length || s.lap.family.includes(r.family))
+          && (!s.lap.model || r.model === s.lap.model) && (s.lap.scope === 'all' || (s.lap.scope === 'stock' && r.kind === 'stock') || (s.lap.scope === 'deployed' && r.kind === 'deployed'));
+      });
+    },
+    lapSum(rows) {
+      var t = { total: 0, stock: 0, deployed: 0, other: 0, good: 0, acceptable: 0, old: 0, fit: 0, plannable: 0, not_issuable: 0, expiring_90: 0, out_of_warranty: 0 };
+      rows.forEach(function(r) {
+        t.total += r.total; t[r.kind] += r.total; t.good += r.good; t.acceptable += r.acceptable; t.old += r.old; t.plannable += r.plannable;
+        t.not_issuable += r.not_issuable; t.expiring_90 += r.expiring_90; t.out_of_warranty += r.out_of_warranty; t.fit += r.fit; });
+      return t;
+    },
+    lapPct(n, of) { return of ? Math.round(n / of * 100) : 0; },
+    lapGroup(key) {
+      var s = this, map = {}, order = [];
+      this.lapRows().forEach(function(r) { var k = r[key]; if (!map[k]) { map[k] = []; order.push(k); } map[k].push(r); });
+      var out = order.map(function(k) { var t = s.lapSum(map[k]); t.name = k; t.family = map[k][0].family; return t; });
+      return out.sort(function(a, b) { return b.total - a.total; });
+    },
+    lapTop() { var t = this.lapSum(this.lapRows()); return t; },
+    // Laptops required by the plan, by location and model family (designation -> family comes from the allocation rules),
+    // against the usable stock of that family in that location.
+    lapNeed() {
+      var s = this, d = this.lap.data; if (!d) return { rows: [], families: [] };
+      var fam = this.lapModelFamily(), pct = (d.safety_stock_pct || 0) / 100, need = {}, stk = {};
+      (this.plan.demand_by_designation || []).forEach(function(c) {
+        if (!/^laptop\|/i.test(c.item)) return;
+        var f = d.designation_family[c.designation || ''] || 'Other models', k = c.city + '|' + f;
+        need[k] = (need[k] || 0) + c.units; });
+      d.rows.forEach(function(r) {
+        if (r.kind !== 'stock') return; var k = r.city + '|' + r.family;
+        var x = stk[k] || (stk[k] = { plannable: 0, good: 0 }); x.plannable += r.plannable; x.good += r.fit_good; });
+      var keys = {}; Object.keys(need).concat(Object.keys(stk)).forEach(function(k) { keys[k] = 1; });
+      var rows = Object.keys(keys).map(function(k) {
+        var p = k.split('|'), city = p[0], family = p[1], req = Math.round(need[k] || 0), buf = Math.ceil(req * pct), st = stk[k] || { plannable: 0, good: 0 };
+        var total = req + buf;
+        return { city: city, family: family, required: req, buffer: buf, need: total, plannable: st.plannable, good: st.good, acceptable: st.plannable - st.good,
+          gap: st.plannable - total, good_gap: st.good - total };
+      }).filter(function(r) {
+        return (r.required || r.plannable) && (!s.lap.city.length || s.lap.city.includes(r.city)) && (!s.lap.family.length || s.lap.family.includes(r.family)) && (!fam || r.family === fam);
+      });
+      rows.sort(function(a, b) { return a.family.localeCompare(b.family) || a.gap - b.gap; });
+      var families = {};
+      rows.forEach(function(r) { var f = families[r.family] || (families[r.family] = { family: r.family, required: 0, need: 0, plannable: 0, good: 0, short: 0, spare: 0 });
+        f.required += r.required; f.need += r.need; f.plannable += r.plannable; f.good += r.good; if (r.gap < 0) f.short += -r.gap; else f.spare += r.gap; });
+      var fl = Object.keys(families).map(function(k) { var f = families[k]; f.transfer = Math.min(f.short, f.spare); f.buy = f.short - f.transfer; return f; });
+      return { rows: rows, families: fl };
+    },
+    lapNeedTotal() { var f = this.lapNeed().families; return { required: this.sum(f, 'required'), need: this.sum(f, 'need'), stock: this.sum(f, 'plannable'), good: this.sum(f, 'good'), transfer: this.sum(f, 'transfer'), buy: this.sum(f, 'buy') }; },
+    qBar(r, k) { var t = (r.good + r.acceptable + r.old) || 1; return Math.round(r[k] / t * 1000) / 10; },
+
+    // ---------- what-if scenario ----------
+    async runScenario() {
+      this.sc.busy = true; this.sc.res = null;
+      try {
+        var q = this.quarter ? '?quarter=' + encodeURIComponent(this.quarter) : '';
+        var r = await this.post('scenario' + q, { scenario: { headcount_pct: Number(this.sc.headcount_pct),
+          safety_stock_pct: this.sc.safety_stock_pct, lead_time_days: this.sc.lead_time_days } }, 'Recalculating scenario…');
+        this.sc.res = r;
+      } catch (e) {}
+      this.sc.busy = false;
+    },
+    scRows() {
+      var a = this.plan.summary || {}, b = (this.sc.res && this.sc.res.summary) || {}, s = this;
+      var defs = [['Projected joiners', 'joiners', false], ['Assets needed', 'predicted_units', false], ['Safety stock units', 'buffer_units', false],
+        ['Units to transfer', 'transfer_units', false], ['Units to purchase', 'purchase_units', false], ['Urgent purchases', 'urgent_purchases', false], ['Purchase cost', 'purchase_cost', true]];
+      return defs.map(function(d) { var x = a[d[1]] || 0, y = b[d[1]] || 0;
+        return { label: d[0], base: d[2] ? s.inr(x) : s.fmt(x), scen: d[2] ? s.inr(y) : s.fmt(y), delta: y - x, deltaText: (y - x > 0 ? '+' : '') + (d[2] ? s.inr(y - x) : s.fmt(y - x)), worse: d[1] !== 'joiners' && y > x }; });
+    },
+
+    open(id) { this.tab = id; this.notice = ''; if (id === 'laptops' && !this.lap.loaded) this.loadLaptops(); if (id === 'history' && !this.snaps.loaded) this.loadSnaps(); this.redraw(); this.$nextTick(function() { if (window.lucide) window.lucide.createIcons(); }); },
+
+    // ---------- formatting ----------
+    fmt(n) { return n == null ? '—' : Math.round(n).toLocaleString('en-IN'); },
+    inr(n) { if (n == null) return '—'; var a = Math.abs(n);
+      if (a >= 1e7) return '₹' + (n / 1e7).toFixed(2) + ' Cr'; if (a >= 1e5) return '₹' + (n / 1e5).toFixed(2) + ' L'; return '₹' + Math.round(n).toLocaleString('en-IN'); },
+    sum(list, k) { return list.reduce(function(s, x) { return s + (x[k] || 0); }, 0); },
+    monthName(k) { var m = (this.plan.months || []).find(function(x) { return x.key === k; });
+      if (m) return m.label; if (!k) return '—'; var d = new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7) - 1, 1));
+      return d.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' }); },
+    kindLabel(k) { return { actual: 'Actual', input: 'Forecast input', predicted: 'Predicted', assumption: 'Assumption', missing: 'Missing' }[k] || k; },
+    kindHelp(k) { return { actual: 'from the register', input: 'from the staffing team', predicted: 'calculated by the planner', assumption: 'configurable' }[k] || ''; },
+    kindClass(k) { return { actual: 'bg-blue-500/10 border-blue-500/30 text-blue-300', input: 'bg-violet-500/10 border-violet-500/30 text-violet-300',
+      predicted: 'bg-amber-500/10 border-amber-500/30 text-amber-300', assumption: 'bg-slate-500/10 border-slate-500/30 text-slate-300' }[k] || 'bg-slate-500/10 border-slate-500/30 text-slate-300'; },
+    sevBadge(s) { return { critical: 'bg-rose-500/15 border-rose-500/30 text-rose-300', high: 'bg-orange-500/15 border-orange-500/30 text-orange-300',
+      medium: 'bg-amber-500/10 border-amber-500/30 text-amber-300', info: 'bg-sky-500/10 border-sky-500/30 text-sky-300' }[s]; },
+    sevBox(s) { return { critical: 'border-rose-500/30 bg-rose-500/5', high: 'border-orange-500/20 bg-orange-500/5', medium: 'border-amber-500/20 bg-white/5', info: 'border-white/5 bg-white/5' }[s]; },
+    statusLabel(s) { return { shortage: 'Shortage', below_buffer: 'Below safety stock', balanced: 'Balanced', overstock: 'Overstock', idle: 'No demand' }[s] || s; },
+    statusClass(s) { return { shortage: 'bg-rose-500/15 border-rose-500/30 text-rose-300', below_buffer: 'bg-amber-500/10 border-amber-500/30 text-amber-300',
+      balanced: 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300', overstock: 'bg-sky-500/10 border-sky-500/30 text-sky-300', idle: 'bg-slate-500/10 border-slate-500/30 text-slate-300' }[s]; },
+
+    // ---------- filtered views ----------
+    cat(item) { return String(item || '').split('|')[0]; },
+    categories() { return [...new Set((this.plan.items || []).map(function(i) { return i.category; }))]; },
+    matchItem(item) { return !this.f.category.length || this.f.category.includes(this.cat(item)); },
+    matchCity(c) { return !this.f.city.length || this.f.city.includes(c); },
+    matchMonth(m) { return !this.f.month.length || this.f.month.includes(m); },
+    matchDesig(d) { return !this.f.designation.length || this.f.designation.includes(d || ''); },
+    // Label of a multi-select: "All …", up to two names, or "N selected".
+    pick(key, all) { var v = this.f[key], s = this; if (!v.length) return all;
+      var names = key === 'month' ? v.slice().sort().map(function(k) { return s.monthName(k); }) : v.map(function(x) { return x || 'Not specified'; });
+      return names.length <= 2 ? names.join(', ') : names.length + ' selected'; },
+    monthNames(keys) { var s = this; return (keys || []).slice().sort().map(function(k) { return s.monthName(k); }).join(', '); },
+    positions() { var s = this; return (this.plan.positions || []).filter(function(p) { return s.matchCity(p.city) && s.matchItem(p.item); }); },
+    // Several months: stock at the start of the earliest one; demand and shortfall summed.
+    monthRow(p) { var s = this, rows = p.monthly.filter(function(r) { return s.f.month.includes(r.month); });
+      if (!rows.length) return { opening: 0, demand: 0, short: 0 };
+      return { opening: rows[0].opening, demand: s.sum(rows, 'demand'), short: s.sum(rows, 'short') }; },
+    demandCells() {
+      var s = this, src = this.f.designation.length ? (this.plan.demand_by_designation || []).filter(function(d) { return s.matchDesig(d.designation); }) : (this.plan.demand || []);
+      return src.filter(function(d) { return s.matchCity(d.city) && s.matchItem(d.item) && s.matchMonth(d.month); });
+    },
+    purchases() { var s = this; return (this.plan.purchases || []).filter(function(b) { return s.matchCity(b.city) && s.matchItem(b.item) && s.matchMonth(b.need_month); }); },
+    transfers() { var s = this; return (this.plan.transfers || []).filter(function(t) { return (!s.f.city.length || s.f.city.includes(t.to_city) || s.f.city.includes(t.from_city)) && s.matchItem(t.item) && s.matchMonth(t.needed_by); }); },
+    insights() { var s = this; return (this.plan.insights || []).filter(function(i) { return (!s.f.city.length || !i.city || s.f.city.includes(i.city)) && (!s.f.category.length || !i.item || s.f.category.includes(s.cat(i.item))); }); },
+    unusable() { var s = this; return (this.plan.unusable || []).filter(function(u) { return u.city && s.matchCity(u.city) && (!s.f.category.length || s.f.category.includes(u.category)); }); },
+    joiners() {
+      var s = this;
+      return (this.plan.forecast || []).filter(function(r) { return s.matchCity(r.city) && s.matchMonth(r.month) && s.matchDesig(r.designation); })
+        .reduce(function(t, r) { return t + r.headcount; }, 0);
+    },
+    cards() {
+      var s = this, P = this.positions(), D = this.demandCells(), B = this.purchases(), T = this.transfers(), cfg = this.cfg;
+      var demand = Math.round(D.reduce(function(t, d) { return t + d.units; }, 0));
+      var stock = this.f.month.length ? P.reduce(function(t, p) { return t + s.monthRow(p).opening; }, 0) : this.sum(P, 'available');
+      var buffer = this.f.month.length ? 0 : this.sum(P, 'buffer');
+      var baseline = 0, spend = 0;
+      P.forEach(function(p) { if (p.unit_price) baseline += (p.demand + p.buffer) * p.unit_price; });
+      B.forEach(function(b) { if (b.cost) spend += b.cost; });
+      T.forEach(function(t) { spend += t.qty * (cfg.transfer_cost_per_unit || 0); });
+      var buyUnits = this.sum(B, 'qty'), buyCost = this.sum(B, 'cost');
+      var shortCities = [...new Set(P.filter(function(p) { return p.status === 'shortage' || p.status === 'below_buffer'; }).map(function(p) { return p.city; }))];
+      var overUnits = P.filter(function(p) { return p.status === 'overstock' || p.status === 'idle'; }).reduce(function(t, p) { return t + p.surplus_after; }, 0);
+      return [
+        { label: 'Projected joiners', value: this.fmt(this.joiners()), kind: 'input', sub: this.f.month.length ? this.monthNames(this.f.month) : (this.plan.months || []).map(function(m) { return m.label; }).join(' · ') },
+        { label: 'Assets needed', value: this.fmt(demand), kind: 'predicted', sub: buffer ? '+' + this.fmt(buffer) + ' safety stock' : 'for upcoming joiners' },
+        { label: this.f.month.length ? 'Stock at month start' : this.laterQuarter() ? 'Stock at quarter start' : 'Usable stock', value: this.fmt(stock),
+          kind: this.f.month.length || this.laterQuarter() ? 'predicted' : 'actual',
+          sub: !this.f.month.length && this.laterQuarter() ? this.fmt(this.sum(P, 'stock_now')) + ' today − ' + this.fmt(this.sum(P, 'used_before')) + ' for earlier joiners' : 'fit to issue, at mapped sites' },
+        { label: 'To transfer', value: this.fmt(this.sum(T, 'qty')), kind: 'predicted', sub: T.length ? T.length + ' move' + (T.length > 1 ? 's' : '') + ' between cities' : 'no moves needed' },
+        { label: 'To purchase', value: this.fmt(buyUnits), kind: 'predicted', tone: buyUnits ? 'text-rose-400' : 'text-emerald-400',
+          sub: buyUnits ? this.inr(buyCost) + (shortCities.length ? ' · ' + shortCities.join(', ') : '') : 'stock covers demand' },
+        { label: 'Potential saving', value: this.inr(Math.max(0, baseline - spend)), kind: 'predicted', tone: 'text-emerald-400',
+          sub: overUnits ? this.fmt(overUnits) + ' spare units after the plan' : 'vs buying new for every joiner' }
+      ];
+    },
+    demandMatrix() {
+      var s = this, months = (this.plan.months || []).map(function(m) { return m.key; }), map = {};
+      this.demandCells().forEach(function(d) {
+        var k = d.city + '|' + d.item;
+        if (!map[k]) map[k] = { key: k, city: d.city, label: (s.plan.items.find(function(i) { return i.key === d.item; }) || {}).label, values: months.map(function() { return 0; }), total: 0 };
+        var ix = months.indexOf(d.month); if (ix >= 0) { map[k].values[ix] += d.units; map[k].total += d.units; }
+      });
+      return Object.values(map).filter(function(r) { return Math.round(r.total) > 0; }).sort(function(a, b) { return b.total - a.total; });
+    },
+    pivot() {
+      var rows = {}, cities = [];
+      (this.plan.forecast_all || []).forEach(function(r) {
+        if (cities.indexOf(r.city) < 0) cities.push(r.city);
+        rows[r.month] = rows[r.month] || { month: r.month, byCity: {}, total: 0 };
+        rows[r.month].byCity[r.city] = (rows[r.month].byCity[r.city] || 0) + r.headcount; rows[r.month].total += r.headcount;
+      });
+      return { cities: cities, rows: Object.values(rows).sort(function(a, b) { return a.month.localeCompare(b.month); }) };
+    },
+
+    // ---------- charts ----------
+    redraw() { var s = this; this.$nextTick(function() { if (s.tab === 'dashboard') { s.drawDemand(); s.drawStock(); } if (s.tab === 'budget') s.drawBudget(); }); },
+    chart(id, opts) {
+      var el = document.getElementById(id); if (!el || !window.ApexCharts) return;
+      if (this.charts[id]) this.charts[id].destroy();
+      var dark = !document.documentElement.classList.contains('light');
+      this.charts[id] = new ApexCharts(el, Object.assign({ theme: { mode: dark ? 'dark' : 'light' }, grid: { borderColor: 'rgba(148,163,184,0.12)' }, dataLabels: { enabled: false },
+        legend: { position: 'top' } }, opts));
+      this.charts[id].render();
+    },
+    drawDemand() {
+      var s = this, months = (this.plan.months || []).filter(function(m) { return s.matchMonth(m.key); }), cells = this.demandCells();
+      var cities = [...new Set(cells.map(function(d) { return d.city; }))];
+      this.chart('plDemandChart', {
+        chart: { type: 'bar', height: 300, stacked: true, toolbar: { show: false }, background: 'transparent' },
+        series: cities.map(function(c) { return { name: c, data: months.map(function(m) { return Math.round(cells.filter(function(d) { return d.city === c && d.month === m.key; }).reduce(function(t, d) { return t + d.units; }, 0)); }) }; }),
+        colors: CITY_COLORS, xaxis: { categories: months.map(function(m) { return m.label; }) },
+        yaxis: { title: { text: 'Predicted units' }, labels: { formatter: function(v) { return Math.round(v); } } },
+        plotOptions: { bar: { columnWidth: '45%', borderRadius: 3 } }, noData: { text: 'No predicted demand' }
+      });
+    },
+    drawStock() {
+      var s = this, P = this.positions(), by = {};
+      P.forEach(function(p) {
+        by[p.city] = by[p.city] || { stock: 0, demand: 0, buffer: 0 };
+        if (s.f.month.length) { var r = s.monthRow(p); by[p.city].stock += r.opening; by[p.city].demand += r.demand; }
+        else { by[p.city].stock += p.available; by[p.city].demand += p.demand; by[p.city].buffer += p.buffer; }
+      });
+      var cities = Object.keys(by).sort(function(a, b) { return by[b].demand - by[a].demand || by[b].stock - by[a].stock; });
+      this.chart('plStockChart', {
+        chart: { type: 'bar', height: 300, toolbar: { show: false }, background: 'transparent' },
+        series: [{ name: 'Usable stock (actual)', data: cities.map(function(c) { return by[c].stock; }) },
+                 { name: 'Predicted demand', data: cities.map(function(c) { return by[c].demand; }) },
+                 { name: 'Safety stock', data: cities.map(function(c) { return by[c].buffer; }) }],
+        colors: ['#3b82f6', '#f59e0b', '#fcd34d'], xaxis: { categories: cities },
+        yaxis: { title: { text: 'Units' }, labels: { formatter: function(v) { return Math.round(v).toLocaleString('en-IN'); } } },
+        tooltip: { y: { formatter: function(v) { return Math.round(v).toLocaleString('en-IN') + ' units'; } } },
+        plotOptions: { bar: { columnWidth: '60%', borderRadius: 3 } }, noData: { text: 'No stock or demand' }
+      });
+    },
+
+    // ---------- forecast editor ----------
+    loadEditor() {
+      var k = 0;
+      this.editor = (this.plan.forecast_all || []).map(function(r) { return { _k: ++k, month: r.month, city: r.city, designation: r.designation || '', headcount: r.headcount }; });
+      this.editorMonths = [...new Set(this.editor.map(function(r) { return r.month; }))];
+      this.$nextTick(function() { if (window.lucide) window.lucide.createIcons(); });
+    },
+    addRow() {
+      var last = this.editor[this.editor.length - 1];
+      this.editor.push({ _k: Math.random(), month: last ? last.month : '', city: '', designation: '', headcount: 0 });
+      this.$nextTick(function() { if (window.lucide) window.lucide.createIcons(); });
+    },
+    async uploadForecast(ev) {
+      var file = ev.target.files[0]; ev.target.value = ''; if (!file) return;
+      var fd = new FormData(); fd.append('_csrf', CSRF); fd.append('file', file);
+      try {
+        var r = await this.api('forecast/parse', { method: 'POST', body: fd }, 'Reading ' + file.name + '…');
+        var k = 0;
+        this.editor = r.rows.map(function(x) { return { _k: ++k, month: x.month, city: x.city, designation: x.designation || '', headcount: x.headcount }; });
+        this.notice = 'Read ' + r.joiners + ' joiners from "' + file.name + '" (sheet ' + r.sheet + '). Review the rows, then Save forecast.';
+        this.$nextTick(function() { if (window.lucide) window.lucide.createIcons(); });
+      } catch (e) {}
+    },
+    async saveForecast() {
+      var rows = this.editor.filter(function(r) { return r.month || r.city || r.headcount; })
+        .map(function(r) { return { month: r.month, city: r.city, designation: r.designation, headcount: r.headcount }; });
+      var keep = rows.map(function(r) { return r.month; });
+      var clear = this.editorMonths.filter(function(m) { return keep.indexOf(m) < 0; });
+      try {
+        var r = await this.post('forecast', { rows: rows, clear_months: clear }, 'Saving forecast…');
+        await this.load(); this.loadEditor();
+        this.notice = 'Forecast saved: ' + r.joiners + ' joiners. The plan has been recalculated.';
+      } catch (e) {}
+    },
+
+    // ---------- assumptions editor ----------
+    loadEdit() {
+      var c = JSON.parse(JSON.stringify(this.cfg || {})), k = 0, cats = [...new Set(Object.keys(c.asset_types || {}).concat(CATEGORIES))];
+      c.cities = Object.keys(c.cities || {}).map(function(n) { return { _k: ++k, name: n, sites: (c.cities[n] || []).join(', ') }; });
+      var types = c.asset_types || {}, over = c.unit_cost_override || {};
+      c.types = cats.map(function(cat) { var t = types[cat] || { enabled: false, mode: 'fixed', per_joiner: 0 };
+        return { category: cat, enabled: !!t.enabled && !!types[cat], mode: t.mode, per_joiner: t.per_joiner, cost: over[cat] || '' }; });
+      this.edit = c;
+    },
+    async saveConfig() {
+      var e = this.edit, out = {};
+      this.numberFields.forEach(function(f) { out[f.k] = e[f.k]; });
+      out.fy_start_month = Number(e.fy_start_month) || 1;
+      out.premium_for_standard = !!e.premium_for_standard; out.reserve_joinee_drafts = !!e.reserve_joinee_drafts;
+      out.cities = {}; e.cities.forEach(function(c) { if (c.name.trim()) out.cities[c.name.trim()] = String(c.sites || '').split(',').map(function(x) { return x.trim(); }).filter(Boolean); });
+      out.asset_types = {}; out.unit_cost_override = {};
+      e.types.forEach(function(t) {
+        if (t.enabled || (this.cfg.asset_types || {})[t.category]) out.asset_types[t.category] = { enabled: !!t.enabled, mode: t.mode, per_joiner: Number(t.per_joiner) || 0 };
+        if (Number(t.cost) > 0) out.unit_cost_override[t.category] = Number(t.cost);
+      }, this);
+      try { await this.post('config', { config: out }, 'Saving assumptions…'); if (out.fy_start_month !== (this.cfg.fy_start_month || 1)) this.quarter = null; await this.load(); this.notice = 'Assumptions saved. The plan has been recalculated.'; } catch (err) {}
+    },
+    async resetConfig() {
+      try { await this.post('config/reset', {}, 'Restoring defaults…'); this.quarter = null; await this.load(); this.notice = 'Assumptions reset to the defaults.'; } catch (err) {}
+    }
+  };
+}
+</script>

@@ -103,6 +103,7 @@
           <% } else { %>
           <td class="px-5 py-3.5 text-xs">
             <% if (s.user_id) { %>
+            <% if (s.status === 'suspended') { %><span class="block text-rose-400">Sign-in suspended</span><% } %>
             <span class="<%= s.last_login_at ? 'text-slate-400' : 'text-amber-400/90' %>"><%= s.last_login_at ? 'Last sign-in ' + formatDateTime(s.last_login_at) : 'Not signed in yet' %><%= s.must_change_password ? ' · must set password' : '' %></span>
             <% } else { %>
             <details>
@@ -120,11 +121,29 @@
             <div class="flex justify-end items-start gap-2">
               <details class="relative">
                 <summary class="cursor-pointer list-none px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-xs text-slate-300">Edit</summary>
-                <form method="POST" action="<%= hams_url('/location-spocs/' + s.id + '/edit') %>" class="absolute right-0 z-20 mt-2 w-64 p-3 space-y-2 rounded-xl bg-hams-card border border-white/10 shadow-xl">
+                <form method="POST" action="<%= hams_url('/location-spocs/' + s.id + '/edit') %>" class="absolute right-0 z-20 mt-2 w-80 p-4 space-y-2 rounded-xl bg-hams-card border border-white/10 shadow-xl">
                   <%- csrf_field %>
-                  <label class="block text-[11px] text-slate-400">Name<input type="text" name="name" required maxlength="255" value="<%= s.name %>" class="<%= field %>"></label>
+                  <p class="text-xs font-semibold text-white">Edit SPOC details</p>
+                  <label class="block text-[11px] text-slate-400">Name *<input type="text" name="name" required maxlength="255" value="<%= s.name %>" class="<%= field %>"></label>
                   <label class="block text-[11px] text-slate-400">Contact number<input type="text" name="phone" maxlength="50" value="<%= s.phone || '' %>" class="<%= field %>"></label>
-                  <button class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs">Save</button>
+                  <label class="block text-[11px] text-slate-400">Office location (site)
+                    <select name="site" class="<%= field %>">
+                      <% for (const st of sites) { const od = directory.find(x => x.site === st); %><option value="<%= st %>" <%= st === s.site ? 'selected' : '' %>><%= od && od.office && od.office.office_name ? od.office.office_name + ' (' + st + ')' : st %></option><% } %>
+                    </select></label>
+                  <label class="block text-[11px] text-slate-400">Work email (sign-in)<input type="email" name="email" value="<%= s.email || '' %>" placeholder="<%= s.user_id ? 'Empty = remove sign-in, keep as contact' : 'Add to give sign-in' %>" class="<%= field %>"></label>
+                  <% if (s.user_id) { %>
+                  <p class="text-[10px] text-slate-500 -mt-1">Another person's email makes them the SPOC for this site instead.</p>
+                  <% if (['location_spoc', 'employee'].includes(s.role)) { %>
+                  <label class="block text-[11px] text-slate-400">Employee ID<input type="text" name="employee_id" maxlength="50" value="<%= s.employee_id || '' %>" class="<%= field %>"></label>
+                  <label class="block text-[11px] text-slate-400">Sign-in
+                    <select name="status" class="<%= field %>"><option value="active" <%= s.status === 'active' ? 'selected' : '' %>>Active</option><option value="suspended" <%= s.status === 'suspended' ? 'selected' : '' %>>Suspended</option></select></label>
+                  <% } else { %>
+                  <p class="text-[10px] text-slate-500">This account has the <b><%= s.role %></b> role: its employee ID and sign-in are managed in the Enterprise Directory.</p>
+                  <% } %>
+                  <% } else { %>
+                  <label class="block text-[11px] text-slate-400">Temporary password (new account)<input type="text" name="password" minlength="8" maxlength="64" placeholder="Generated if empty" class="<%= field %>"></label>
+                  <% } %>
+                  <div class="flex justify-end pt-1"><button class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs">Save changes</button></div>
                 </form>
               </details>
               <% if (s.user_id) { %>

@@ -7,7 +7,8 @@
       <p class="text-sm text-slate-500"><%= user.email %></p>
     </div>
   </div>
-  <a href="<%= hams_url('/users/' + user.id + '/edit') %>" class="ml-auto flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-300"><i data-lucide="edit-3" class="w-4 h-4"></i>Edit</a>
+  <% if (user.status !== 'archived') { %><a href="<%= hams_url('/users/' + user.id + '/exit') %>" class="ml-auto flex items-center gap-2 px-5 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-sm text-rose-300"><i data-lucide="user-x" class="w-4 h-4"></i>Employee exit</a><% } %>
+  <a href="<%= hams_url('/users/' + user.id + '/edit') %>" class="<%= user.status !== 'archived' ? '' : 'ml-auto ' %>flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-sm text-slate-300"><i data-lucide="edit-3" class="w-4 h-4"></i>Edit</a>
 </div>
 
 <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -17,6 +18,7 @@
       <dl class="space-y-3 text-sm">
         <div class="flex justify-between"><dt class="text-slate-500">Employee ID</dt><dd class="text-white"><%= user.employee_id || 'EID-PENDING' %></dd></div>
         <div class="flex justify-between"><dt class="text-slate-500">Status</dt><dd class="text-white uppercase"><%= user.status %></dd></div>
+        <% if (user.exit_date) { %><div class="flex justify-between"><dt class="text-slate-500">Exited</dt><dd class="text-white"><%= formatDate(user.exit_date) %><%= user.exit_reason ? ' · ' + user.exit_reason : '' %></dd></div><% } %>
         <div class="flex justify-between"><dt class="text-slate-500">Department</dt><dd class="text-white"><%= user.department_name || 'Unassigned' %></dd></div>
         <div class="flex justify-between"><dt class="text-slate-500">Location</dt><dd class="text-white"><%= user.location_name || 'Global' %></dd></div>
         <div class="flex justify-between"><dt class="text-slate-500">Last Login</dt><dd class="text-white"><%= user.last_login_at ? formatDateTime(user.last_login_at) : 'Never' %></dd></div>
